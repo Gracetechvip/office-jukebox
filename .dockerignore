@@ -1,0 +1,15 @@
+*
+!Dockerfile
+!Dockerfile.qq
+!server.js
+!archive.js
+!archive-worker.js
+!audio-cache.js
+!scheduler.js
+!auth.js
+!library.js
+!branding.js
+!public/
+!public/**
+!admin/
+!admin/**

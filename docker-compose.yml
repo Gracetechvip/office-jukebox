@@ -1,0 +1,65 @@
+# 云音乐点歌机 —— 旧 iPhone/安卓 + AUX + 网易云/QQ 音乐会员
+# 访客只访问 3303，音源 API 限飞牛本机及容器内网，避免绕开管理员授权
+services:
+  # ---------- 网易云 API（第三方开源：Binaryify/NeteaseCloudMusicApi）----------
+  netease:
+    image: binaryify/netease_cloud_music_api:latest
+    container_name: netease-api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3300:3300"
+    environment:
+      PORT: "3300"                 # 容器内也监听 3300
+      NODE_ENV: "production"
+      TZ: "Asia/Shanghai"
+
+  # ---------- QQ 音乐 API（第三方开源：Suxiaoqinx/QQMusicapi）----------
+  qq:
+    build:
+      context: .
+      dockerfile: Dockerfile.qq
+    container_name: qq-api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3301:3301"
+    environment:
+      PORT: "3301"                 # 容器内也监听 3301
+      PLATFORM: "android"
+      DEVICE_PATH: "/data/device.json"
+      CREDENTIAL_PATH: "/data/credential.json"
+      TZ: "Asia/Shanghai"
+    volumes:
+      - ./qq-data:/data            # 保存 QQ 登录凭证，容器重建不用重扫
+
+  # ---------- 点歌服务（对外入口）----------
+  jukebox:
+    build: .
+    container_name: jukebox
+    restart: unless-stopped
+    ports:
+      - "3303:3303"
+    depends_on:
+      - netease
+      - qq
+    environment:
+      PORT: "3303"                 # 容器内也监听 3303
+      MUSIC_SOURCES: "netease,qq"      # 想只用网易云就改成 "netease"
+      NETEASE_URL: "http://netease:3300"
+      NETEASE_LEVEL: "exhigh"          # 老机型建议 standard/higher
+      QQ_URL: "http://qq:3301"
+      QQ_TYPE: "M500"                  # QQ 音质：M500(128) M800(320) F000(无损)
+      CACHE_MAX_MB: "2048"             # 完整音频缓存上限，0 关闭
+      PREFETCH_COUNT: "2"              # 除当前歌曲以外提前缓存的首数（0–5）
+      ARCHIVE_ROOT: "/downloads"       # 独立可写归档挂载，数据库限额与目录在此根内调整
+      ARCHIVE_DIR: "/vol3/1000/WWW/Music" # 飞牛上的实际归档路径；不要开放为网站静态目录
+      ARCHIVE_HOSTS: ""                # 逗号分隔的授权长期音频下载域名；空值不发起下载
+      TZ: "Asia/Shanghai"
+    volumes:
+      - ./jukebox-data:/app/data       # 数据库、缓存、网易云凭证
+      - ${MUSIC_DIR:-./music}:/music:ro
+      - type: bind
+        source: ${ARCHIVE_DIR:-/vol3/1000/WWW/Music}
+        target: /downloads
+        read_only: false
+        bind:
+          create_host_path: false      # 挂载源不存在时停止，避免回退写入本地或数据盘

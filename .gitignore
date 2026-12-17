@@ -1,0 +1,16 @@
+# Local runtime data and secrets. Only source and bundled UI assets belong here.
+data/
+jukebox-data/
+qq-data/
+music/
+.env
+.env.*
+!.env.example
+node_modules/
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+.DS_Store
+Thumbs.db

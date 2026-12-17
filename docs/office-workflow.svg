@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 315" width="1120" height="315" role="img" aria-labelledby="title desc">
+  <title id="title">声屿 · 办公室点歌台</title>
+  <desc id="desc">同事扫码点歌，飞牛 NAS 在办公网络中管理队列和曲库，主播放设备接音箱播放；管理员负责审核授权归档。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#142027"/><stop offset="1" stop-color="#1a302d"/></linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f4ae82"/><stop offset="1" stop-color="#ffd99a"/></linearGradient>
+    <pattern id="grain" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M0 28 28 0M0 0l28 28" stroke="#d0e4db" stroke-opacity=".035"/></pattern>
+    <style>
+      text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;fill:#eff6ef}
+      .small{font-size:15px;fill:#acc5be}.muted{font-size:13px;fill:#8fa9a2}.title{font-size:35px;font-weight:700;letter-spacing:1px}
+      .node{font-size:23px;font-weight:700}.num{font-size:12px;font-weight:700;letter-spacing:2px;fill:#f5bd92}
+      .line{fill:none;stroke:#6e9691;stroke-width:2}.dash{fill:none;stroke:#99b2a9;stroke-width:1.5;stroke-dasharray:4 5}
+    </style>
+  </defs>
+  <rect width="1120" height="315" rx="20" fill="url(#bg)"/>
+  <rect width="1120" height="315" rx="20" fill="url(#grain)"/>
+  <g transform="translate(38 35)">
+    <circle cx="22" cy="22" r="22" fill="#203d39" stroke="#f4bc8e"/>
+    <circle cx="22" cy="22" r="13" fill="none" stroke="#f4bc8e" stroke-width="1.2"/>
+    <circle cx="22" cy="22" r="4" fill="#f4bc8e"/>
+    <circle cx="37" cy="22" r="2" fill="#ffd99a"/>
+    <text x="55" y="29" class="small" letter-spacing="3" fill="#f4bc8e">声屿 / OFFICE JUKEBOX</text>
+    <text x="0" y="85" class="title">办公室点歌台，一起听。</text>
+    <text x="1" y="115" class="small">手机点歌 · 飞牛 NAS 集中管理 · 主播放设备接音箱</text>
+  </g>
+  <g transform="translate(840 46)">
+    <rect width="240" height="68" rx="14" fill="#243c3a" stroke="#46625c"/>
+    <circle cx="26" cy="24" r="5" fill="#f6c290"/>
+    <text x="41" y="29" font-size="16" font-weight="700">可信办公网络</text>
+    <text x="18" y="52" class="muted">仅在内网分享访问地址</text>
+  </g>
+  <g transform="translate(38 182)">
+    <rect width="304" height="92" rx="14" fill="#203934" stroke="#3b5952"/>
+    <text x="20" y="27" class="num">01 / 点歌</text>
+    <text x="20" y="57" class="node">同事手机</text>
+    <text x="20" y="79" class="muted">扫码打开 /order · 点歌或收藏</text>
+    <g transform="translate(225 14)" fill="none" stroke="#a7d8c8" stroke-width="1.8">
+      <rect width="25" height="45" rx="5"/><path d="M8 38h9" stroke-linecap="round"/><path d="M32 16c4 4 4 10 0 14M39 11c7 7 7 17 0 24" stroke="#f6c290"/>
+    </g>
+  </g>
+  <path d="M342 228H384" class="line"/><path d="m378 222 7 6-7 6" class="line"/>
+  <g transform="translate(393 182)">
+    <rect width="312" height="92" rx="14" fill="#27443d" stroke="#5a8074"/>
+    <text x="20" y="27" class="num">02 / 中枢</text>
+    <text x="20" y="57" class="node">飞牛 NAS · 声屿</text>
+    <text x="20" y="79" class="muted">队列 · 曲库 · 后台 · 授权归档</text>
+    <g transform="translate(244 25)" fill="none" stroke="#a7d8c8" stroke-width="1.8">
+      <rect x="0" y="0" width="46" height="38" rx="6"/><path d="M12 11h2m3 0h2m3 0h2M12 20h2m3 0h2m3 0h2M12 29h2m3 0h2m3 0h2" stroke-linecap="round"/><path d="M23 38v6m-8 0h16" stroke="#f6c290" stroke-linecap="round"/>
+    </g>
+  </g>
+  <path d="M705 228H746" class="line"/><path d="m740 222 7 6-7 6" class="line"/>
+  <g transform="translate(756 182)">
+    <rect width="326" height="92" rx="14" fill="#203934" stroke="#3b5952"/>
+    <text x="20" y="27" class="num">03 / 播放</text>
+    <text x="20" y="57" class="node">主播放设备 + 音箱</text>
+    <text x="20" y="79" class="muted">浏览器打开 /play · 配对后出声</text>
+    <g transform="translate(249 27)" fill="none" stroke="#a7d8c8" stroke-width="1.8">
+      <path d="M0 16h13l14-11v32L13 26H0z"/><path d="M35 12c5 6 5 14 0 20M42 6c9 10 9 22 0 32" stroke="#f6c290" stroke-linecap="round"/>
+    </g>
+  </g>
+  <path d="M548 173V146" class="dash"/><circle cx="548" cy="176" r="3" fill="#f4bc8e"/>
+  <text x="526" y="145" class="muted">管理员在后台管队列、曲库与保存申请</text>
+  <g transform="translate(944 135)" fill="none" stroke="#f4bc8e" stroke-width="1.8"><path d="M-13 0h28M4-9l11 9-11 9"/></g>
+  <g transform="translate(38 295)"><circle cx="4" cy="-4" r="3" fill="#f4bc8e"/><text x="16" y="0" class="muted">一处运行服务，多台设备参与；在线音乐与授权归档请按实际授权使用。</text></g>
+</svg>

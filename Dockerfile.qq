@@ -1,0 +1,25 @@
+FROM node:20-slim
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# QQ 音乐 API 服务（第三方开源：Suxiaoqinx/QQMusicapi）
+RUN git clone --depth 1 https://github.com/Suxiaoqinx/QQMusicapi.git .
+
+RUN npm install --omit=dev || npm install
+
+ENV PORT=3301 \
+    DEVICE_PATH=/data/device.json \
+    CREDENTIAL_PATH=/data/credential.json \
+    PLATFORM=android \
+    TZ=Asia/Shanghai
+
+RUN mkdir -p /data
+VOLUME ["/data"]
+EXPOSE 3301
+
+HEALTHCHECK --interval=30s --timeout=5s --retries=5 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3301)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+CMD ["npm", "start"]
