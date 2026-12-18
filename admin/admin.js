@@ -5,7 +5,8 @@ const esc=x=>String(x==null?'':x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 const sections={overview:['控制室','eq'],queue:['点歌队列','list'],library:['本地曲库','search'],history:['播放记录','repeat'],playlist:['自动歌单','one'],settings:['服务设置','theme'],users:['用户管理','plus'],profile:['我的账号','check']};
 sections.branding=['品牌设置','theme'];
 sections.downloads=['下载中心','list'];
-const ownerOnly=['users','settings','branding','downloads'];
+sections.sources=['音源管理','eq'];
+const ownerOnly=['users','settings','branding','downloads','sources'];
 let archive={},dlTab='tasks',dlStatus='all',dlQuery='';
 const siteName=document.querySelector('meta[name="application-name"]').content;
 let me=null,page='',data={},users=[],library={},query='',filter='全部',offset=0,requestNo=0,busy=false,prior,submitModal,toastTimer;
@@ -67,7 +68,7 @@ async function navigate(slug,replace=false){
 async function update(quiet=false){
  if(!me)return;const token=++requestNo;
  try{
- const url=page==='downloads'?'archive':page==='branding'?'branding':page==='users'?'users':page==='library'?'library?q='+encodeURIComponent(query):'state';
+  const url=page==='sources'?'sources':page==='downloads'?'archive':page==='branding'?'branding':page==='users'?'users':page==='library'?'library?q='+encodeURIComponent(query):'state';
  const r=page==='profile'?{}:await api('admin/'+url);
  const snapshot=['history','playlist'].includes(page)&&owner()&&token===requestNo?await api('admin/archive').catch(()=>null):null;
  if(page==='library'&&!quiet&&token===requestNo)data=await api('admin/state');
@@ -83,9 +84,67 @@ async function update(quiet=false){
 }
 function render(){
  if(page==='branding')return brandPage();
- const views={overview,queue:queuePage,history:historyPage,playlist,settings,library:libPage,users:userPage,profile,downloads:downloadsPage};
+  const views={overview,queue:queuePage,history:historyPage,playlist,settings,library:libPage,users:userPage,profile,downloads:downloadsPage,sources:sourcesPage};
  $('main').innerHTML=`<div class="between titlebar"><h1>${sections[page][0]}</h1>${page==='users'?button(icon('plus',18)+'新增管理员','newUser',true,'id="newUser"'):page==='profile'?'':button(icon('refresh',16)+'刷新','refresh')}</div>`+views[page]();
  if(page==='settings'&&data.office)$('settingsForm').insertAdjacentHTML('afterend',officeForm());
+}
+const sourceQuality={
+ netease:{standard:'标准',higher:'较高',exhigh:'极高',lossless:'无损',hires:'Hi-Res'},
+ qq:{M500:'标准',M800:'高品质',F000:'无损'}
+};
+const sourceName=s=>s==='netease'?'网易云音乐':s==='qq'?'QQ 音乐':s||'未知音源';
+const sourceState=(v,yes,no)=>v===true?yes:v===false?no:'未知';
+const sourceTime=t=>Number(t)>0&&Number.isFinite(new Date(Number(t)).getTime())?fmt(t):'未知';
+function sourceCard(s,i){
+ const cooldown=Number(s.retryAt)>Date.now();
+ const state=sourceState(s.enabled,'已启用','已停用');
+ const quality=(sourceQuality[s.source]||{})[s.quality];
+ const detail=[s.code,s.message].filter(x=>x!=null&&x!=='').join(' · ');
+ return panel(`<div class="between wrap"><h2>${esc(sourceName(s.source))}</h2><span class="pill ${s.enabled===true?'':'muted'}">${state}</span></div>
+  <p class="copy">音质：${esc(quality?quality+' · '+s.quality:s.quality||'未知')}　缓存：${sourceState(s.cache,'开启','关闭')}</p>
+  ${s.blocked?`<p class="error">已阻断：${esc(s.blocked)}</p>`:''}
+  ${cooldown?`<p class="error">保护期内暂停检测。${sourceTime(s.retryAt)} 后刷新再试。</p>`:''}
+  ${info('登录状态',sourceState(s.loggedIn,'已登录','未登录'))}
+  ${info('播放地址',sourceState(s.playable,'可用','不可用'))}
+  ${info('接口版本',s.version||'未知')}${info('上次检测',sourceTime(s.checkedAt))}
+  ${detail?`<div class="hint"><small>最近状态 · ${sourceTime(s.code?s.at:s.checkedAt)}</small>${esc(detail)}</div>`:''}
+  <div class="toolrow end">${button('音源设置','sourceConfig:'+i)}${button('手动检测','sourceCheck:'+i,true,cooldown?'disabled':'')}</div>`);
+}
+function sourcesPage(){
+ const {sources,storage,autoMatch,tracks}=data;
+ return `<div class="stacked source-page">
+  <div class="between wrap"><p>刷新只读取已有记录。为避免触发平台风控，两次手动检测请至少间隔 30 秒。</p><a class="btn action quiet" href="/login">音源登录</a></div>
+  <div class="source-grid">${sources.map(sourceCard).join('')||tip('暂无音源')}</div>
+  ${panel(`<form data-source-action="match"><div class="between wrap"><h2>本地智能匹配</h2>
+   <button type="submit" class="btn action quiet" role="switch" aria-label="本地智能匹配" aria-checked="${autoMatch===true}" ${typeof autoMatch==='boolean'?'':'disabled'}>${sourceState(autoMatch,'已开启 · 点击关闭','已关闭 · 点击开启')}</button></div>
+   <p class="copy">仅当歌名、歌手、专辑、时长完全相同，且本地只有一首符合条件时才自动匹配。原有的本地优先设置仍然适用。</p><p class="error" role="alert"></p></form>`)}
+  ${panel(`<form data-source-action="storage"><div class="between wrap"><h2>存储目录</h2><button type="submit" class="btn action quiet">检测存储</button></div><p class="error" role="alert"></p></form>`+
+   (storage&&storage.length?storage.map(x=>`<div class="pair"><div class="between wrap"><strong>${esc(x.label)}</strong><span class="${x.ok===false?'danger':''}">${sourceState(x.ok,'通过','失败')}</span></div><small>${esc(x.path||'路径未知')}</small>${x.message?`<p class="copy">${esc(x.message)}</p>`:''}</div>`).join(''):'<p class="copy">暂无存储检测记录。</p>'))}
+  ${panel('<h2>歌曲音源</h2>'+(tracks.map(t=>info(esc(t.title||'未知歌曲'),[sourceName(t.source),t.label].filter(Boolean).join(' · '))).join('')||tip('暂无歌曲记录。')))}
+ </div>`;
+}
+async function postSource(payload){
+ const r=await api('admin/sources',payload);
+ if(r.ok!==true)throw Error(r.error||r.message||'操作失败，请刷新后重试。');
+ return r.message||'操作完成';
+}
+function sourceDialog(op,s){
+ const {source,sample}=s,name=sourceName(source);
+ if(op==='sourceCheck'){
+  if(Number(s.retryAt)>Date.now())throw Error('保护期内暂停检测，请稍后刷新。');
+  const fallback=sample&&sample.id?`留空时使用：${[sample.title,sample.artist,sample.id].filter(Boolean).join(' · ')}`:'暂无样本，留空时仅检查登录状态。';
+  return modal('手动检测 · '+name,`<p class="copy">检查登录状态，并查询 1 首歌曲的播放地址，不下载音频。为避免触发风控，请勿连续检测。</p>`+
+   field('probeTrack','歌曲 ID（可选）','','autocomplete="off" aria-describedby="sampleHint"')+`<small id="sampleHint">${esc(fallback)}</small>`,'开始检测',v=>{
+    const id=v.probeTrack.trim()||(sample&&sample.id);
+    return postSource({action:'check',source,...(id?{id:String(id)}:{})});
+   });
+ }
+ const options=Object.entries(sourceQuality[source]||{}).map(([k,label])=>`<option value="${esc(k)}" ${s.quality===k?'selected':''}>${esc(label)} · ${esc(k)}</option>`).join('');
+ return modal('音源设置 · '+name,
+  `<label class="brand-option"><input type="checkbox" class="checkbox" name="enabled" ${s.enabled===true?'checked':''}>启用音源</label>
+   <label class="brand-option"><input type="checkbox" class="checkbox" name="cache" ${s.cache===true?'checked':''}>启用音频缓存</label>
+   <label class="entry">音质<select class="select" name="quality" required>${(sourceQuality[source]||{})[s.quality]?'':'<option value="">请选择音质</option>'}${options}</select></label>`,
+  '保存设置',v=>postSource({action:'configure',source,settings:{enabled:!!v.enabled,cache:!!v.cache,quality:v.quality}}));
 }
 function officeForm(){
  const limits=[['intervalSec','每台设备点歌间隔（秒）',3600],['maxPending','每台设备最多待播（首）',100],['cooldownMin','全员同曲冷却（分钟）',1440]];
@@ -368,6 +427,7 @@ function editSong(t,list){
 }
 async function execute(cmd){
  const [op,key,num]=cmd.split(':');
+ if(page==='sources'&&owner()&&['sourceConfig','sourceCheck'].includes(op))return sourceDialog(op,data.sources[key]);
  if(op.startsWith('dl')&&owner())return downloadCommand(op,key,num);
  if(op==='init')return init();
  if(op==='close')return close();
@@ -412,6 +472,12 @@ async function run(el,fn,form){
 document.addEventListener('submit',e=>{
  e.preventDefault();const form=e.target,values={};new FormData(form).forEach((v,k)=>values[k]=v);
  run(form.querySelector('[type=submit]'),async()=>{
+    if(page==='sources'&&owner()&&form.dataset.sourceAction){
+     const payload=form.dataset.sourceAction==='match'?{action:'match',enabled:!data.autoMatch}:{action:'storage'};
+     const message=await postSource(payload);
+     if(form.isConnected){notify(message);await update()}
+     return;
+    }
     if(values.confirm!==undefined&&values.confirm!==values.password)throw Error('两次输入的密码不一致。');
     if(form.id==='brandForm')return saveBrand(form,values);
     if(form.id==='archiveForm')return saveArchive(values);

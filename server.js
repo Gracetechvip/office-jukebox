@@ -47,7 +47,34 @@ const branding=require('./src/branding')({db,dataDir:DATA_DIR,json,auth,readBody
 const archiveRoot=process.env.ARCHIVE_ROOT||'/downloads';
 const library = require('./src/library')({db,json,readBody,root:process.env.MUSIC_ROOT||'/music',dataDir:DATA_DIR,archiveRoot,
   search:q=>multiSearch(q,SOURCES.filter(s=>s!=='local'))});
-const archive=require('./src/archive')({db,root:archiveRoot,hosts:process.env.ARCHIVE_HOSTS||'',library,neteaseLevel:NETEASE_LEVEL});
+const online=[...new Set(SOURCES.filter(s=>s!=='local'))];
+const quality={netease:NETEASE_LEVEL,qq:QQ_TYPE};
+let initialized=false;
+const providers=require('./src/sources')({db,names:online,quality,onChange:s=>{
+  // A cooldown can expire while the scheduler is traversing its queue.
+  if(initialized)queueMicrotask(()=>{if(initialized)sourceChanged(s);});
+}});
+for(const name of online)quality[name]=providers.settings(name).quality;
+const archive=require('./src/archive')({db,root:archiveRoot,hosts:process.env.ARCHIVE_HOSTS||'',library,neteaseLevel:NETEASE_LEVEL,neteaseRequest:(p,opt)=>ne(p,opt)});
+db.exec('CREATE TABLE IF NOT EXISTS local_preference(id INTEGER PRIMARY KEY CHECK(id=1),auto_match INTEGER NOT NULL)');
+let autoMatch=!!db.prepare('SELECT auto_match FROM local_preference WHERE id=1').get()?.auto_match;
+function preferredLocal(t){
+  if(!t||t.source==='local'||!archive.settings().settings.preferLocal)return null;
+  const linked=archive.linkFor(t);
+  if(linked&&library.available(linked.id))return linked;
+  return autoMatch?library.findMatch(t):null;
+}
+function blocked(source){
+  if(source==='local')return '';
+  return online.includes(source)?providers.blocked(source):'音源未配置';
+}
+const blockMap=()=>Object.fromEntries(online.filter(blocked).map(s=>[s,blocked(s)]));
+const enabledSources=()=>SOURCES.filter(s=>s==='local'||providers.settings(s).enabled);
+function sourceChanged(source){
+  quality[source]=providers.settings(source).quality;
+  cache.reset(source);
+  scheduler.recheck(source);
+}
 let pair=null,command=null;
 // Guests may request a save without an admin session, but only at a small,
 // per-address rate. Authenticated admins are not limited here.
@@ -106,21 +133,36 @@ try { runtimeCookie = fs.readFileSync(COOKIE_FILE, 'utf8').trim(); } catch (_) {
 const neteaseCookie = () => runtimeCookie || process.env.NETEASE_COOKIE || '';
 archive.setCookie(neteaseCookie);
 
-async function ne(pathAndQuery, opt) {
-  const cookie = neteaseCookie();
-  let url = `${NETEASE_URL}${pathAndQuery}`;
-  if (cookie) url += (url.includes('?') ? '&' : '?') + 'cookie=' + encodeURIComponent(cookie);
-  const r = await fetch(url, {signal:AbortSignal.timeout(10000), ...opt});
-  if (!r.ok) throw new Error('Netease API HTTP ' + r.status);
-  return r.json();
+const sourceMessages={'-460':'网络风险控制（-460），已暂停自动请求',LOGIN:'登录失效，请重新登录后检测',OFFLINE:'音源服务不可用',TIMEOUT:'音源响应超时',NO_URL:'未获得播放地址',NO_RIGHTS:'未获完整播放权限'};
+function sourceError(code){return Object.assign(Error(code),{code,status:503,publicMessage:sourceMessages[code]});}
+// Never include cookies, signed URLs or upstream error text in a response or log.
+async function upstream(source,p,opt={},probe=false){
+  if(!online.includes(source))throw sourceError('OFFLINE');
+  const login=p.startsWith('/login/');
+  if(!probe&&(!login||providers.snapshot().find(s=>s.source===source)?.code==='-460'))providers.guard(source);
+  const url=(source==='netease'?NETEASE_URL:QQ_URL).replace(/\/+$/,'')+p;
+  const options={signal:AbortSignal.timeout(10000),...opt,redirect:'error'};
+  if(source==='netease'&&neteaseCookie()){
+    options.method='POST';options.headers={'Content-Type':'application/json'};
+    options.body=JSON.stringify({cookie:neteaseCookie()});
+  }
+  try{
+    const response=await fetch(url,options);
+    const body=await response.json().catch(()=>null);
+    const code=Number(body?.code);
+    if(code===-460||Number(body?.data?.code)===-460||Number(body?.data?.[0]?.code)===-460)throw sourceError('-460');
+    if((!login&&[301,401].includes(code))||response.status===401)throw sourceError('LOGIN');
+    if(!response.ok||!body||typeof body!=='object')throw sourceError('OFFLINE');
+    return body;
+  }catch(e){
+    if(opt.signal?.aborted)throw e;
+    const code=Object.hasOwn(sourceMessages,e.code)?e.code:e.name==='TimeoutError'?'TIMEOUT':'OFFLINE';
+    if(!probe&&(!login||code==='-460'))providers.failure(source,code);
+    throw sourceError(code);
+  }
 }
-
-// ---------- QQ 音乐 ----------
-async function qq(pathAndQuery, opt) {
-  const r = await fetch(`${QQ_URL}${pathAndQuery}`, {signal:AbortSignal.timeout(pathAndQuery==='/login/status'?1500:10000), ...opt});
-  if (!r.ok) throw new Error('QQ API HTTP ' + r.status);
-  return r.json();
-}
+const ne=(p,opt,probe)=>upstream('netease',p,opt,probe);
+const qq=(p,opt,probe)=>upstream('qq',p,opt,probe);
 const qqPost = (p, body) => qq(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
 
 // 把 QQ 各种返回结构里"像歌曲的对象"统统捞出来（不同接口层级不一样，这样最稳）
@@ -180,39 +222,46 @@ async function searchQQ(q) {
 }
 
 // ---------- 统一取流 ----------
-async function streamUrlNetease(id) {
-  let data = await ne(`/song/url/v1?id=${encodeURIComponent(id)}&level=${encodeURIComponent(NETEASE_LEVEL)}`);
-  let item = ((data.data || [])[0]) || {};
-  if (!item.url) { data = await ne(`/song/url/v1?id=${encodeURIComponent(id)}&level=standard`); item = ((data.data || [])[0]) || {}; }
-  return item.url || '';
-}
-async function streamUrlQQ(id) {
-  const data = await qq(`/song/urls?mids=${encodeURIComponent(id)}&type=${encodeURIComponent(QQ_TYPE)}`);
-  const map = data.data || {};
-  const item = map[id] || Object.values(map)[0] || {};
-  if (item.url) return item.url;
-  if (item.error) throw new Error(item.error);
-  return '';
+async function resolveStream({source,id},probe=false){
+  const level=quality[source];
+  const request=async q=>{
+    const data=source==='netease'?await ne(`/song/url/v1?id=${encodeURIComponent(id)}&level=${encodeURIComponent(q)}`,{},probe):
+      await qq(`/song/urls?mids=${encodeURIComponent(id)}&type=${encodeURIComponent(q)}`,{},probe);
+    const item=source==='netease'?data.data?.[0]:data.data?.[id];
+    const code=Number(item?.code??data.code);
+    const reason=code===-460?'-460':[301,401].includes(code)?'LOGIN':
+      [403,404].includes(code)||item?.freeTrialInfo||item?.canPlay===false?'NO_RIGHTS':null;
+    if(reason){if(!probe)providers.failure(source,reason);throw sourceError(reason);}
+    return typeof item?.url==='string'&&/^https?:\/\//i.test(item.url)?item.url:'';
+  };
+  let url=await request(level);
+  if(!url&&!probe&&source==='netease'&&level!=='standard')url=await request('standard');
+  if(!url){if(!probe)providers.failure(source,'NO_URL');throw sourceError('NO_URL');}
+  if(!probe){providers.guard(source);providers.success(source);}
+  return url;
 }
 
 const ENGINES = {
   local: {search:q=>library.list(q)},
-  netease: { search: searchNetease, stream: streamUrlNetease },
-  qq: { search: searchQQ, stream: streamUrlQQ },
+  netease: { search: searchNetease },
+  qq: { search: searchQQ },
 };
 function engine(name) {
   const src = String(name || SOURCES[0] || 'netease').toLowerCase();
   return SOURCES.includes(src) && Object.hasOwn(ENGINES,src) ? ENGINES[src] : null;
 }
 async function multiSearch(q,names){
-  const results=await Promise.allSettled(names.map(async source=>(await engine(source).search(q)).map(t=>({...t,source}))));
+  const results=await Promise.allSettled(names.filter(s=>!blocked(s)).map(async source=>(await engine(source).search(q)).map(t=>({...t,source}))));
   return results.flatMap(r=>r.status==='fulfilled'?r.value:[]);
 }
 const scheduler=require('./src/scheduler')({db,legacyFile:QUEUE_FILE,onChange:changed,
-  available:t=>{try{const local=t.source==='local'?null:archive.linkFor(t);return (local?library.available(local.id):t.source==='local'&&library.available(t.id))||(t.source!=='local'&&cache.has(t));}catch{return t.source==='local'&&library.available(t.id)}}});
-const cache = require('./src/audio-cache')(path.join(DATA_DIR,'cache'),{netease:NETEASE_LEVEL,qq:QQ_TYPE},
-  t => engine(t.source)?.stream(t.id), () => scheduler.queue,()=>scheduler.settings.enabled?scheduler.bag:[]);
+  blocked:s=>!!blocked(s),available:t=>t.source==='local'?library.available(t.id):!!preferredLocal(t)||cache.has(t)});
+const cache = require('./src/audio-cache')(path.join(DATA_DIR,'cache'),quality,
+  t=>resolveStream(t), () => scheduler.queue,()=>scheduler.settings.enabled?scheduler.bag:[],
+  {blocked,enabled:s=>online.includes(s)&&providers.settings(s).cache,local:t=>!!preferredLocal(t)});
 const office=require('./src/office')({db,scheduler});
+initialized=true;
+for(const source of online)if(blocked(source))scheduler.recheck(source);
 scheduler.retry();
 const retryTimer=setInterval(()=>{try{scheduler.retry();}catch(e){console.error('调度重试失败',e.code);}},5000).unref();
 function songInput(b){
@@ -222,12 +271,88 @@ function songInput(b){
   const clean=k=>String(b[k]||'').trim().slice(0,200);
   const t={id,source,title:clean('title')||'未知曲目',artist:clean('artist'),album:clean('album'),
     duration:Math.min(86400,Math.max(0,Number(b.duration)||0)),cover:validCover(b.cover)?b.cover:''};
-  const local=archive.linkFor(t);
-  return local&&local.archived&&archive.settings().settings.preferLocal&&library.available(local.id)?{...t,localId:local.id}:t;
+  return t;
 }
 function validCover(s){
   if(typeof s!=='string'||s.length>1500)return false;
   try{const u=new URL(s);return /^https?:$/.test(u.protocol)&&!u.username&&!u.password&&!u.port&&/(^|\.)(music\.126\.net|gtimg\.cn|gtimg\.com)$/.test(u.hostname);}catch{return false;}
+}
+let storage=null,checkingStorage=false;
+function sampleFor(source){
+  return [scheduler.deferred,scheduler.queue,scheduler.history,scheduler.playlist]
+    .map(rows=>rows.find(t=>t.source===source)).find(Boolean)||null;
+}
+function sourceSnapshot(){
+  const tracks=cache.status().tracks.map(row=>{
+    const song=scheduler.queue.find(t=>t.uid===row.uid);
+    return {title:song?.title,source:song?.source,label:row.label};
+  });
+  for(const t of scheduler.deferred.slice(0,20))tracks.push({title:t.title,source:t.source,label:blocked(t.source)||'等待重试'});
+  const sources=providers.snapshot().map(row=>{
+    const sample=sampleFor(row.source);
+    return {...row,sample:sample&&{id:sample.id,title:sample.title,artist:sample.artist}};
+  });
+  return {sources,storage,autoMatch,tracks};
+}
+async function probeSource(source,id){
+  const result={loggedIn:null,playable:null,version:''};
+  try{
+    const data=await upstream(source,'/login/status',{},true);
+    const account=data.data||data;
+    if(source==='netease'){
+      if(!neteaseCookie()||Number(account.code)===301)result.loggedIn=false;
+      else if(Object.hasOwn(account,'account')||Object.hasOwn(account,'profile'))result.loggedIn=!!(account.account&&account.profile);
+    }else if(typeof account.loggedIn==='boolean')result.loggedIn=account.loggedIn;
+    // Version metadata is optional. Do not forward credentials to this route.
+    try{
+      const base=source==='netease'?NETEASE_URL:QQ_URL;
+      const response=await fetch(base.replace(/\/+$/,'')+(source==='netease'?'/inner/version':'/health'),{redirect:'error',signal:AbortSignal.timeout(2500)});
+      const info=response.ok?await response.json():null;
+      const version=info?.data?.version||info?.version;
+      if(typeof version==='string'&&/^v?\d+(?:\.\d+){1,3}(?:-[\w.-]+)?$/.test(version)&&version.length<=40)result.version=version;
+    }catch{/* Some upstream releases expose no version. */}
+    if(result.loggedIn===false)return {...result,code:'LOGIN'};
+    if(result.loggedIn===null)return {...result,code:'OFFLINE'};
+    if(id){
+      await resolveStream({source,id},true);
+      result.playable=true;
+    }
+    return result;
+  }catch(e){
+    if(result.loggedIn&&id)result.playable=false;
+    return {...result,code:Object.hasOwn(sourceMessages,e.code)?e.code:'OFFLINE'};
+  }
+}
+async function manageSources(req,res){
+  if(auth.user(req)?.role!=='owner')return json(res,403,{error:'仅超级管理员可管理音源'});
+  if(req.method==='GET')return json(res,200,sourceSnapshot());
+  if(req.method!=='POST')return json(res,405,{error:'不支持该请求方式'});
+  const b=await readBody(req,8192);
+  if(auth.user(req)?.role!=='owner')return json(res,403,{error:'请重新登录'});
+  if(b?.action==='storage'){
+    if(checkingStorage)return json(res,409,{error:'正在检查存储，请稍候'});
+    checkingStorage=true;
+    try{storage=await require('./src/storage-check')({dataDir:DATA_DIR,musicRoot:process.env.MUSIC_ROOT||'/music',archiveRoot,folder:archive.settings().settings.folder,appDir:__dirname});}
+    finally{checkingStorage=false;}
+    return json(res,200,{ok:true,message:storage.every(x=>x.ok)?'存储和程序检查通过':'检查完成，请查看异常项'});
+  }
+  if(b?.action==='match'&&typeof b.enabled==='boolean'){
+    db.prepare('INSERT OR REPLACE INTO local_preference VALUES(1,?)').run(Number(b.enabled));autoMatch=b.enabled;
+    for(const s of online)sourceChanged(s);
+    return json(res,200,{ok:true,message:'已保存本地匹配设置'});
+  }
+  if(!online.includes(b?.source))return json(res,400,{error:'请选择已配置的在线音源'});
+  if(b.action==='configure'){
+    providers.configure(b.source,b.settings);
+    return json(res,200,{ok:true,message:'已保存音源设置'});
+  }
+  if(b.action==='check'){
+    const id=String(b.id||sampleFor(b.source)?.id||'').trim();
+    if(id&&!/^[\w.-]{1,128}$/.test(id))return json(res,400,{error:'歌曲编号无效'});
+    const row=await providers.probe(b.source,()=>probeSource(b.source,id));
+    return json(res,200,{ok:true,message:row.blocked||row.message||(row.playable?'已获取播放地址':'检测完成，未验证播放地址')});
+  }
+  return json(res,400,{error:'不支持的音源操作'});
 }
 async function adminAction(req,res){
   const b=await readBody(req),user=auth.user(req);
@@ -345,6 +470,7 @@ const server = http.createServer(async (req, res) => {
     if(/^\/api\/(qq|netease)\//.test(p)&&!owner)return json(res,403,{error:'音源管理仅超级管理员可用'});
     if(p.startsWith('/api/admin/')){
       if(!user)return json(res,401,{error:'请先登录后台'});
+      if(p==='/api/admin/sources')return await manageSources(req,res);
       if(p==='/api/admin/archive'){
         if(!owner)return json(res,403,{error:'归档管理仅超级管理员可用'});
         if(req.method==='GET')return json(res,200,{...archive.snapshot(),hostDir:process.env.ARCHIVE_HOST_DIR||''});
@@ -372,11 +498,9 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/cache') return json(res,200,cache.status());
     if (p === '/api/health') {
-      const st = { ok: true, sources: SOURCES, queue: queue.length, neteaseLoggedIn: owner && !!neteaseCookie() };
+      const st = { ok: true, sources:enabledSources(), configuredSources:SOURCES,blocked:blockMap(),queue:queue.length,neteaseLoggedIn:owner&&!!neteaseCookie() };
       st.player = leaderSnapshot();
-      if (owner && SOURCES.includes('qq')) {
-        try { const s = await qq('/login/status'); st.qqLoggedIn = !!(s.data && s.data.loggedIn); } catch (_) { st.qqLoggedIn = false; }
-      }
+      if(owner)st.qqLoggedIn=providers.snapshot().find(s=>s.source==='qq')?.loggedIn===true;
       return json(res, 200, st);
     }
 
@@ -482,7 +606,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
 
-    if(p==='/api/queue'&&req.method==='GET')return json(res,200,{queue,deferred:scheduler.deferred});
+    if(p==='/api/queue'&&req.method==='GET')return json(res,200,{queue,deferred:scheduler.deferred,blocked:blockMap()});
     if(p==='/api/playlist'&&req.method==='GET')return json(res,200,{songs:scheduler.playlist,enabled:scheduler.settings.enabled});
     if(['/api/queue/add','/api/playlist/add'].includes(p)&&req.method==='POST'){
       const song=songInput(await readBody(req));
@@ -515,16 +639,17 @@ const server = http.createServer(async (req, res) => {
       const eng = engine(src);
       if (!eng) return json(res, 400, { error: 'unsupported source' });
       if(src==='local')return await library.handle(req,res,'/api/library/audio/'+encodeURIComponent(id),user);
-      const local=src!=='local'&&archive.settings().settings.preferLocal&&archive.linkFor({source:src,id});
-      if(local&&library.available(local.id))return await library.handle(req,res,'/api/library/audio/'+local.id,user);
+      const track=scheduler.queue.find(t=>t.source===src&&String(t.id)===id)||{source:src,id};
+      const local=preferredLocal(track);
+      if(local)return await library.handle(req,res,'/api/library/audio/'+local.id,user);
       try {
-        return await cache.serve(req,res,{source:src,id},target=>{
+        return await cache.serve(req,res,track,target=>{
           if (!target) return json(res,404,{error:'NO_URL'});
           return proxyMedia(req,res,target,true);
         });
       } catch {
         if (res.headersSent || res.destroyed) return res.destroy();
-        return json(res,503,{error:'STREAM_UNAVAILABLE'});
+        return json(res,503,{error:blocked(src)||'STREAM_UNAVAILABLE'});
       }
     }
     // ---- 封面（http(s) 直连时代理）----
@@ -553,7 +678,7 @@ code{background:#222;padding:4px 8px;border-radius:6px}</style>
     return json(res, 404, { error: 'not found' });
   } catch (e) {
     if (res.headersSent || res.destroyed) return res.destroy();
-    if(e.publicMessage&&Number.isInteger(e.status)&&e.status>=400&&e.status<=499)return json(res,e.status,{error:e.publicMessage});
+    if(e.publicMessage&&Number.isInteger(e.status)&&e.status>=400&&e.status<=599)return json(res,e.status,{error:e.publicMessage});
     if(e instanceof SyntaxError||e instanceof TypeError&&e.code==='ERR_INVALID_URL')return json(res,400,{error:'请求格式错误'});
     console.error('[error]', e.stack||e.code||e.name);
     return json(res, 500, { error:'服务请求失败，请检查音源或服务器日志' });
@@ -562,7 +687,7 @@ code{background:#222;padding:4px 8px;border-radius:6px}</style>
 
 archive.setScheduler(()=>scheduler.queue[0],songInput);
 if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_tasks'").get())archive.setExisting();
-server.once('close',async()=>{clearInterval(retryTimer);cache.close();try{await archive.close();}finally{db.close();}});
+server.once('close',async()=>{initialized=false;clearInterval(retryTimer);cache.close();try{await archive.close();}finally{db.close();}});
 module.exports = server;
 if (require.main === module) server.listen(PORT, '0.0.0.0', () => {
   console.log(`[jukebox] listening :${PORT}  sources=${SOURCES.join(',')}`);

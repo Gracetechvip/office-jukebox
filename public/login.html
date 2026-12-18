@@ -39,9 +39,10 @@
 (function(){
   'use strict';
   var $=function(id){return document.getElementById(id);};
-  var names={netease:'网易云音乐',qq:'QQ 音乐'}, sources=[], states={}, current='', timer, requestId=0;
+  var names={netease:'网易云音乐',qq:'QQ 音乐'}, sources=[], states={}, blocked={}, enabled=[], current='', timer, requestId=0;
+  function restriction(src){return blocked[src]||(enabled.indexOf(src)<0?'未启用':'');}
   function api(path,opt){
-    return fetch(path,opt).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.json();});
+    return fetch(path,opt).then(function(r){if(!r.ok){var err=Error('HTTP '+r.status);err.status=r.status;throw err;}return r.json();});
   }
   function message(text){if($('qrStatus').textContent!==text)$('qrStatus').textContent=text;}
   function placeholder(label,icon){
@@ -64,7 +65,10 @@
         if(r.event==='REFUSE'){finish('已取消授权','请刷新二维码后重新扫码。','close');return;}
         if(r.code===800 || r.event==='TIMEOUT'){finish('二维码已过期','请刷新二维码后重新扫码。','refresh');return;}
         message(r.code===802?'已扫码，请在手机上确认':'等待扫码');check(key,id);
-      }).catch(function(){if(id===requestId){message('连接中断，正在重试…');check(key,id);}});
+      }).catch(function(err){if(id!==requestId)return;
+        if(err.status){finish('登录检测已暂停','请到后台「音源管理」查看状态。','refresh');return;}
+        message('连接中断，正在重试…');check(key,id);
+      });
     },2000);
   }
   function load(){
@@ -90,9 +94,15 @@
     $('manual').hidden=src!=='netease';$('manual').open=false;$('ne-cookie').value='';$('manualStatus').textContent='';
     var other=src==='qq'?'netease':'qq';
     $('other').hidden=sources.indexOf(other)<0;$('otherLabel').textContent=names[other];
-    $('otherState').textContent=states[other]?(other==='netease'?'已保存凭证':'已登录'):'未检测到登录';
+    $('otherState').textContent=restriction(other)||(states[other]?(other==='netease'?'已保存凭证':'已登录'):'未检测到登录');
     $('other').onclick=function(){select(other);};
-    if(states[src])finish(src==='netease'?'已保存登录凭证':'已登录','如需更换账号，请刷新二维码。','check');
+    if(restriction(src)){
+      $('instruction').textContent=names[src]+'：'+restriction(src);
+      var risk=restriction(src).indexOf('-460')!==-1;
+      finish(states[src]?'已保存登录凭证':'已暂停自动检测',risk?'请稍后到后台「音源管理」手动检测。':'如需管理登录，请手动刷新二维码。','refresh');
+      $('refresh').disabled=risk;
+    }
+    else if(states[src])finish(src==='netease'?'已保存登录凭证':'已登录','如需更换账号，请刷新二维码。','check');
     else load();
   }
   $('refresh').onclick=function(){if(current) load();else initialize();};
@@ -110,12 +120,19 @@
   function initialize(){
     $('refresh').disabled=true;
     api('/api/health').then(function(h){
-      sources=h.sources.filter(function(s){return s==='qq'||s==='netease';});
-      if(!sources.length)throw Error('no sources');
+      enabled=h.sources;blocked=h.blocked||{};
+      sources=(h.configuredSources||enabled).filter(function(s){return s==='qq'||s==='netease';});
+      if(!sources.length){
+        $('qrTitle').textContent='仅本地曲库';
+        $('instruction').textContent='本地歌曲无需登录，可以直接返回点歌台。';
+        placeholder('无需扫码','check');message('未配置在线音源。');$('refresh').hidden=true;
+        return;
+      }
       states.qq=h.qqLoggedIn;states.netease=h.neteaseLoggedIn;
       $('tabs').hidden=sources.length<2;
       sources.forEach(function(s){var b=document.createElement('button');b.type='button';b.textContent=names[s];b.dataset.src=s;b.onclick=function(){if(current!==s)select(s);};$('tabs').appendChild(b);});
-      select(sources[0]);
+      select(sources.filter(function(s){return !restriction(s);})[0]||sources[0]);
+      if(enabled.length===1&&enabled[0]==='local')$('instruction').textContent='当前仅启用本地曲库。'+$('instruction').textContent;
     }).catch(function(){$('instruction').textContent='未连接到点歌服务';finish('连接失败','请检查网络后刷新。','refresh');});
   }
   initialize();

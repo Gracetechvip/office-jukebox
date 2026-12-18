@@ -5,6 +5,11 @@ COPY server.js ./
 COPY src ./src
 COPY admin ./admin
 COPY public ./public
+# NAS uploads can carry owner-only permissions. Normalize only image assets,
+# not mounted data, credentials or music. Runtime UID/GID may be overridden.
+RUN chmod 755 /app && chmod 644 /app/server.js \
+    && find /app/src /app/admin /app/public -type d -exec chmod 755 {} + \
+    && find /app/src /app/admin /app/public -type f -exec chmod 644 {} +
 ENV PORT=3303 \
     DATA_DIR=/app/data
 RUN mkdir -p /app/data /downloads && chown node:node /app/data /downloads

@@ -30,10 +30,10 @@ function migrate(file) {
     }
   }
   return {queue,playlist:[],history:[],back:[],bag:[],deferred:[],cooldown:{},
-    offlineUntil:0, last:null, settings:{enabled:true,immediate:false}};
+    sourceUntil:{}, last:null, settings:{enabled:true,immediate:false}};
 }
 
-module.exports = function scheduler({db, legacyFile, available = () => true, onChange = () => {}}) {
+module.exports = function scheduler({db, legacyFile, available = t => t.source==='local', blocked = () => false, onChange = () => {}}) {
   // One SQLite row is the atomic checkpoint for queue + bag + history. A
   // partially applied transition (e.g. history saved without advancing) is
   // never visible after restart. The old queue.json is intentionally untouched.
@@ -41,8 +41,22 @@ module.exports = function scheduler({db, legacyFile, available = () => true, onC
   const read = db.prepare('SELECT payload FROM scheduler_state WHERE id=1');
   const write = db.prepare('INSERT OR REPLACE INTO scheduler_state (id,payload) VALUES(1,?)');
   const old = read.get();
-  let state = old ? JSON.parse(old.payload) : migrate(legacyFile);
-  if (!old) write.run(JSON.stringify(state));
+  function load(row) {
+    if (!row) return migrate(legacyFile);
+    const saved = JSON.parse(row.payload);
+    if (!saved.sourceUntil) {
+      // Older checkpoints record the failed tracks as well as a global deadline.
+      saved.sourceUntil = {};
+      for (const [k,until] of Object.entries(saved.cooldown)) {
+        const [source] = JSON.parse(k);
+        if (source!=='local' && until>Date.now()) saved.sourceUntil[source]=Math.max(saved.sourceUntil[source]||0,until);
+      }
+      delete saved.offlineUntil;
+    }
+    return saved;
+  }
+  let state = load(old);
+  if (!old || old.payload!==JSON.stringify(state)) write.run(JSON.stringify(state));
 
   function commit(op) {
     let result;
@@ -51,7 +65,7 @@ module.exports = function scheduler({db, legacyFile, available = () => true, onC
       if (result === false) return false;
       write.run(JSON.stringify(state));
     } catch (error) {
-      state = JSON.parse(read.get().payload);
+      state = load(read.get());
       throw error;
     }
     onChange();
@@ -61,7 +75,7 @@ module.exports = function scheduler({db, legacyFile, available = () => true, onC
   function remote(song) { return song.source !== 'local'; }
   function ready(song, now) {
     if ((state.cooldown[key(song)] || 0) > now) return false;
-    return (remote(song) && now >= state.offlineUntil) || available(song);
+    return (remote(song) && now >= (state.sourceUntil[song.source] || 0) && !blocked(song.source)) || available(song)===true;
   }
   function shuffleBag() {
     const bag = state.playlist.map(key);
@@ -105,22 +119,47 @@ module.exports = function scheduler({db, legacyFile, available = () => true, onC
     if (state.queue[0]?.auto && state.settings.immediate && state.queue.slice(1).some(t=>ready(t,now))) {
       finish('interrupted');
     }
-    while (state.queue.length && !ready(state.queue[0],now)) hold(state.queue.shift(),now);
+    while (state.queue.length && !matches(state.history[0]?.uid) && !ready(state.queue[0],now)) hold(state.queue.shift(),now);
     if (!state.queue.length && state.settings.enabled) draw(now);
+  }
+  function restore(due) {
+    if (!due.length) return;
+    const selected = new Set(due);
+    state.deferred = state.deferred.filter(t=>!selected.has(t));
+    // Preserve the active track, restore requests in their original order.
+    state.queue.splice(state.queue.length?1:0,0,...due.map(t=>({...request(metadata(t)),addedAt:t.addedAt})));
+  }
+  function recheck(source) {
+    if (!source || source==='local') return false;
+    const head=state.queue[0], now=Date.now();
+    if (blocked(source)) {
+      if (head?.source!==source || matches(state.history[0]?.uid) || ready(head,now)) return false;
+      return commit(()=>{schedule();return true;});
+    }
+    return commit(()=>{
+      let changed=Object.hasOwn(state.sourceUntil,source);
+      delete state.sourceUntil[source];
+      for (const k of Object.keys(state.cooldown)) {
+        if (JSON.parse(k)[0]!==source) continue;
+        delete state.cooldown[k];changed=true;
+      }
+      const due=state.deferred.filter(t=>t.source===source && ready(t,now));
+      restore(due);
+      // Notifications from helpers must never preempt even an immediate-mode auto track.
+      if (!state.queue.length && state.settings.enabled && state.playlist.some(t=>t.source===source && ready(t,now))) draw(now);
+      return changed || !!due.length || head!==state.queue[0];
+    });
   }
   function retry() {
     const now = Date.now();
     const due = state.deferred.filter(t=>t.retryAt<=now && ready(t,now));
     const canStart = !state.queue.length && state.settings.enabled && state.playlist.some(t=>ready(t,now));
-    if (!due.length && !canStart && !Object.values(state.cooldown).some(deadline=>deadline<=now)) return false;
+    const clocks=[state.cooldown,state.sourceUntil];
+    if (!due.length && !canStart && !clocks.some(c=>Object.values(c).some(deadline=>deadline<=now))) return false;
     return commit(()=>{
-      for (const k in state.cooldown) if(state.cooldown[k]<=now) delete state.cooldown[k];
-      if (due.length) {
-        state.deferred = state.deferred.filter(t=>!due.includes(t));
-        // Preserve the active track, restore requests in their original order.
-        state.queue.splice(state.queue.length?1:0,0,...due.map(t=>({...request(metadata(t)),addedAt:t.addedAt})));
-      }
-      if (!state.queue.length || state.queue[0].auto) schedule();
+      for (const clock of clocks) for (const k in clock) if(clock[k]<=now) delete clock[k];
+      restore(due);
+      if (!state.queue.length || (due.length && state.queue[0].auto)) schedule();
       return true;
     });
   }
@@ -157,11 +196,12 @@ module.exports = function scheduler({db, legacyFile, available = () => true, onC
       return commit(()=>{
         const item=finish('failed',false), now=Date.now();
         state.cooldown[key(item)]=now+RETRY_MS;
-        if (remote(item)) state.offlineUntil=now+RETRY_MS;
+        if (remote(item)) state.sourceUntil[item.source]=now+RETRY_MS;
         hold(item,now);schedule();return true;
       });
     },
     retry,
+    recheck,
     prev() {
       if (!state.back.length) return false;
       return commit(()=>{

@@ -26,11 +26,13 @@
         <button class="btn action" type="submit">搜索</button>
       </form>
       <div class="surface jb-tabs" id="srcs" role="group" aria-label="选择音源" hidden></div>
+      <p id="sourceNotice" role="status" aria-atomic="true"></p>
     </section>
     <section class="surface jb-now" id="nowWrap" aria-label="播放状态">
       <img id="nowArt" src="/cover.jpg" alt="" width="88" height="88">
       <div class="song-meta"><div class="jb-kicker"><span id="playState">正在连接</span><span data-icon="eq" aria-hidden="true"></span></div>
         <h2 id="nowTitle">获取播放队列</h2><p id="nowArtist">请稍候…</p>
+        <div id="nowCache"></div>
         <div class="jb-progress" id="progress" hidden><div id="elapsed"></div></div>
       </div>
       <button type="button" id="archiveNow" class="archive-request" aria-label="申请保存到 NAS" hidden></button>
@@ -54,7 +56,7 @@
   var $ = function(id){return document.getElementById(id);};
   var labels={all:'全部',local:'飞牛本地',netease:'网易云',qq:'QQ 音乐'}, source='all';
   try { var last=localStorage.getItem('mt_source'); if(Object.prototype.hasOwnProperty.call(labels,last)) source=last; } catch(e){}
-  var songs=[], queue=[], deferred=[], player={}, cached={}, pending={}, list=[], saved={}, saving={}, listRequest=0, listSignature='';
+  var songs=[], queue=[], deferred=[], blocked={}, player={}, cached={}, pending={}, list=[], saved={}, saving={}, listRequest=0, listSignature='';
   var heart='<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 21 3.5 12.5C-2 6 6-.5 12 6.4 18-.5 26 6 20.5 12.5Z"/></svg>';
   var searchTimer, searchId=0, pollId=0, noticeTimer, composing=false, queueSignature='', queueOnline=true;
   function api(path,opt){return fetch(path,opt).then(function(r){
@@ -230,37 +232,46 @@
     var head=queue[0], rest=queue.slice(1), aligned=head && player.uid===head.uid;
     $('qcount').textContent='已点 '+(queue.filter(function(t){return !t.auto;}).length+deferred.length);
     $('queueSize').textContent=rest.length?'待播 '+rest.length+' 首':'';
-    $('playState').textContent=!queueOnline?'队列连接中断':!head?'等待点歌':currentPlaying()?(head.auto?'自动播放':'用户点歌 · 播放中'):!player.alive?'等待播放端':'等待播放';
+    $('playState').textContent=!queueOnline?'队列连接中断':!head?(deferred.length?'等待重试':'等待点歌'):currentPlaying()?(head.auto?'自动播放':'用户点歌 · 播放中'):!player.alive?'等待播放端':'等待播放';
     $('heartNow').hidden=!head;if(head)attachHeart($('heartNow'),head);
     archiveButton($('archiveNow'),head);
-    $('nowTitle').textContent=head?head.title:'点一首喜欢的歌';
-    $('nowArtist').textContent=head?[head.artist,labels[head.source]].filter(Boolean).join(' · '):'选择音源，搜索后加入队列';
+    $('nowTitle').textContent=head?head.title:deferred.length?deferred.length+' 首等待重试':'点一首喜欢的歌';
+    $('nowArtist').textContent=head?[head.artist,labels[head.source]].filter(Boolean).join(' · '):deferred.length?'可以先点其他音源的歌':'选择音源，搜索后加入队列';
+    $('nowCache').textContent=head && cached[head.uid] || '';
     var id=head && head.cover || '';
     if($('nowArt').dataset.cover!==id){$('nowArt').dataset.cover=id;$('nowArt').src=cover(id);}
     $('progress').hidden=!(aligned && player.duration>0 && player.alive);
     $('elapsed').style.width=(player.duration?Math.min(100,100*player.position/player.duration):0)+'%';
-    var sig=JSON.stringify([queue.map(function(t){return t.uid;}),deferred.map(function(t){return t.uid;}),cached]);
+    var sig=JSON.stringify([queue.map(function(t){return t.uid;}),deferred.map(function(t){return t.uid;}),cached,blocked]);
     if(queueSignature===sig)return;queueSignature=sig;
+    var notice=Object.keys(blocked).map(function(s){return (labels[s]||s)+'：'+blocked[s];}).join('；');
+    if($('sourceNotice').textContent!==notice)$('sourceNotice').textContent=notice;
     $('queue').textContent='';
     if(!rest.length&&!deferred.length){
       var empty=el('div','jb-empty'); empty.innerHTML=window.Juke.icon('list',30);empty.appendChild(el('p','',head?'还没有下一首，搜一首接着听吧。':'还没有歌曲，点歌后会显示在这里。'));$('queue').appendChild(empty);
     }
     rest.forEach(function(t,i){
       var row=track(t,[t.artist,labels[t.source]].filter(Boolean).join(' · '));
-      row.appendChild(el('span','cache-label',t.source==='local'?'本地':cached[t.uid]||'第 '+(i+1)+' 首待播'));var b=el('button','heart');attachHeart(b,t);row.appendChild(b);$('queue').appendChild(row);
+      row.appendChild(el('span','cache-label',cached[t.uid]||(t.source==='local'?'本地':'第 '+(i+1)+' 首待播')));var b=el('button','heart');attachHeart(b,t);row.appendChild(b);$('queue').appendChild(row);
     });
     deferred.forEach(function(t){
       var row=track(t,[t.artist,labels[t.source]].filter(Boolean).join(' · '));
+      if(blocked[t.source])row.querySelector('.song-meta').appendChild(el('div','retry-reason',blocked[t.source]));
       row.appendChild(el('span','cache-label','等待重试'));$('queue').appendChild(row);
     });
   }
   function loadQueue(){
     var serial=++pollId;
     api('/api/queue').then(function(r){
-      if(serial!==pollId)return;queueOnline=true;queue=r.queue;deferred=r.deferred||[];drawQueue();markButtons();
+      if(serial!==pollId)return;queueOnline=true;queue=r.queue;deferred=r.deferred||[];blocked=r.blocked||{};drawQueue();markButtons();
     }).catch(function(){if(serial===pollId){queueOnline=false;$('playState').textContent='队列连接中断';if(!queueSignature){$('nowTitle').textContent='正在重新连接';$('nowArtist').textContent='请检查与飞牛的连接';}}});
     api('/api/player').then(function(r){if(serial!==pollId)return;player=r.leader||{};if(queueSignature){drawQueue();markButtons();}}).catch(function(){});
-    api('/api/cache').then(function(r){if(serial!==pollId)return;cached={};if(r.limit)(r.tracks||[]).forEach(function(t){cached[t.uid]=t.ready?'已缓存':t.loading?'缓存中':'待缓存';});if(queueSignature)drawQueue();}).catch(function(){});
+    api('/api/cache').then(function(r){
+      if(serial!==pollId)return;
+      cached={};
+      (r.tracks||[]).forEach(function(t){cached[t.uid]=t.label||(t.ready?'已缓存':t.loading?'缓存中':'待缓存');});
+      if(queueSignature)drawQueue();
+    }).catch(function(){});
   }
   api('/api/health').then(function(h){renderSrcs(h.sources);}).catch(function(){renderSrcs(['local','netease','qq']);});
   loadList();setInterval(loadList,15000);

@@ -106,7 +106,7 @@ async function checkHost(value,isAllowed){
   }catch(e){if(e.publicMessage)throw e;fail(502,socket?'TLS 连接或证书验证失败':'域名解析失败');}
   finally{clearTimeout(timer);socket?.destroy();}
 }
-module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',fetchAuthorized=transfer,onSettings=()=>{}}){
+module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',neteaseRequest,fetchAuthorized=transfer,onSettings=()=>{}}){
   root=path.resolve(root);
   const envHosts=hostList(String(hosts));
   db.exec(`CREATE TABLE IF NOT EXISTS archive_settings(singleton INTEGER PRIMARY KEY CHECK(singleton=1),config TEXT NOT NULL);
@@ -166,7 +166,7 @@ module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',
     let url=source.url;
     if(source.kind==='netease-download'){
       if(song.source!=='netease'||!allowed.length)fail(403,'未配置网易云独立下载授权来源');
-      const data=await ne('/song/download/url/v1?id='+encodeURIComponent(song.id)+'&level='+encodeURIComponent(neteaseLevel),{signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+      const data=await (neteaseRequest||ne)('/song/download/url/v1?id='+encodeURIComponent(song.id)+'&level='+encodeURIComponent(neteaseLevel),{signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
       const item=data?.data&&!Array.isArray(data.data)?data.data:(Array.isArray(data?.data)?data.data[0]:null);
       if(!item||data.code!==200||!item.url||item.freeTrialInfo||item.urlSource==='free'||item.canDownload===false||item.freeTrialPrivilege?.resid!==undefined||/试听|试看|free.?trial|trial.?audio/i.test(String(item.type||item.encodeType||'')))fail(403,'该授权接口未返回可永久保存的完整音频，未归档');
       url=item.url;
