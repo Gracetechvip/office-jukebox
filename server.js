@@ -42,12 +42,12 @@ const { DatabaseSync } = require('node:sqlite');
 const db = new DatabaseSync(path.join(DATA_DIR,'jukebox.db'));
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;
   CREATE TABLE IF NOT EXISTS player_devices(token TEXT PRIMARY KEY, expires INTEGER NOT NULL)`);
-const auth = require('./auth')({db,json,readBody});
-const branding=require('./branding')({db,dataDir:DATA_DIR,json,auth,readBody});
+const auth = require('./src/auth')({db,json,readBody});
+const branding=require('./src/branding')({db,dataDir:DATA_DIR,json,auth,readBody});
 const archiveRoot=process.env.ARCHIVE_ROOT||'/downloads';
-const library = require('./library')({db,json,readBody,root:process.env.MUSIC_ROOT||'/music',dataDir:DATA_DIR,archiveRoot,
+const library = require('./src/library')({db,json,readBody,root:process.env.MUSIC_ROOT||'/music',dataDir:DATA_DIR,archiveRoot,
   search:q=>multiSearch(q,SOURCES.filter(s=>s!=='local'))});
-const archive=require('./archive')({db,root:archiveRoot,hosts:process.env.ARCHIVE_HOSTS||'',library,neteaseLevel:NETEASE_LEVEL});
+const archive=require('./src/archive')({db,root:archiveRoot,hosts:process.env.ARCHIVE_HOSTS||'',library,neteaseLevel:NETEASE_LEVEL});
 let pair=null,command=null;
 // Guests may request a save without an admin session, but only at a small,
 // per-address rate. Authenticated admins are not limited here.
@@ -208,11 +208,11 @@ async function multiSearch(q,names){
   const results=await Promise.allSettled(names.map(async source=>(await engine(source).search(q)).map(t=>({...t,source}))));
   return results.flatMap(r=>r.status==='fulfilled'?r.value:[]);
 }
-const scheduler=require('./scheduler')({db,legacyFile:QUEUE_FILE,onChange:changed,
+const scheduler=require('./src/scheduler')({db,legacyFile:QUEUE_FILE,onChange:changed,
   available:t=>{try{const local=t.source==='local'?null:archive.linkFor(t);return (local?library.available(local.id):t.source==='local'&&library.available(t.id))||(t.source!=='local'&&cache.has(t));}catch{return t.source==='local'&&library.available(t.id)}}});
-const cache = require('./audio-cache')(path.join(DATA_DIR,'cache'),{netease:NETEASE_LEVEL,qq:QQ_TYPE},
+const cache = require('./src/audio-cache')(path.join(DATA_DIR,'cache'),{netease:NETEASE_LEVEL,qq:QQ_TYPE},
   t => engine(t.source)?.stream(t.id), () => scheduler.queue,()=>scheduler.settings.enabled?scheduler.bag:[]);
-const office=require('./office')({db,scheduler});
+const office=require('./src/office')({db,scheduler});
 scheduler.retry();
 const retryTimer=setInterval(()=>{try{scheduler.retry();}catch(e){console.error('调度重试失败',e.code);}},5000).unref();
 function songInput(b){
@@ -286,7 +286,7 @@ function serveStatic(res, fp) {
     res.end(fp.endsWith('.html')?branding.html(b.toString('utf8'),fp.includes(path.sep+'admin'+path.sep)?'/admin':'/'+path.basename(fp,'.html')):b);
   });
 }
-const mediaFetch=require('./media-fetch');
+const mediaFetch=require('./src/media-fetch');
 async function proxyMedia(req,res,target,isStream){
   if(res.destroyed)return;
   const controller=new AbortController();

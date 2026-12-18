@@ -160,7 +160,7 @@ docker compose logs --tail=80 jukebox qq
 本地开发需要 **Node 24**（原生 SQLite），归档的媒体校验和本地曲库转码还需在 PATH 中有 `ffmpeg`、`ffprobe`。主服务零 npm 运行时依赖，静态资源随仓库提供。没有飞牛时，可以在 Windows、Linux 或 macOS 上用独立测试目录开发：
 
 ```sh
-node --test *.test.js
+node --test tests/*.test.js
 ```
 
 自动测试覆盖授权归档、管理员写入权限、曲库扫描容错、转码上限、播放器、媒体读取超时、认证与调度。真实 NAS 部署、会员音源下载和镜像构建仍未验证。**不要用生产归档目录做本地测试。**
@@ -180,7 +180,7 @@ node server.js
 
 ### 从旧版升级与迁移
 
-以下供已经运行此前本地版本的使用者迁移，不适用于按上方步骤新装的用户。
+后端模块已移入 `src/`，测试移入 `tests/`。升级请同步整个项目，包括 `src/`、`server.js`、`Dockerfile` 和 `.dockerignore`，然后按上文重新构建点歌服务。启动命令、端口、挂载和数据库位置不变，不用迁移音乐。旧测试脚本中的 `node --test *.test.js` 请改为 `node --test tests/*.test.js`。
 
 - 初次启用自动歌单时，旧 `jukebox-data/queue.json` 只导入一次；后续调度数据进入数据库。升级前备份旧文件和整个数据目录，不要同时启动多个 `jukebox` 实例访问同一数据。
 - 升级保留原数据卷、登录凭证、品牌资源及配置。归档使用独立目录、数据库和绑定；不要清空数据目录来“修复”挂载。首次部署后先核对后台权限、音频回退和归档目录状态，再交付办公室使用。
@@ -191,13 +191,12 @@ node server.js
 
 | 位置 | 内容 |
 |---|---|
-| [`server.js`](jukebox/server.js) | 主 HTTP 服务、设备配对、播放控制和页面/API 路由。 |
-| [`scheduler.js`](jukebox/scheduler.js)、[`auth.js`](jukebox/auth.js)、[`audio-cache.js`](jukebox/audio-cache.js) | SQLite 队列调度、管理员与权限、云音频缓存。 |
-| [`library.js`](jukebox/library.js)、[`branding.js`](jukebox/branding.js) | 本地音乐扫描/转码/归档索引，以及品牌设置。 |
-| [`archive.js`](jukebox/archive.js)、[`archive-worker.js`](jukebox/archive-worker.js) | 授权来源、播放统计与归档策略、下载任务和空间管理。 |
-| [`admin/`](jukebox/admin/) 与 [`public/`](jukebox/public/) | 管理后台、点歌/播放页面、主题及内置静态资源。 |
-| [`docker-compose.yml`](jukebox/docker-compose.yml)、[`Dockerfile`](jukebox/Dockerfile)、[`Dockerfile.qq`](jukebox/Dockerfile.qq) | 飞牛 Compose 部署定义及容器构建文件。 |
-| [`*.test.js`](jukebox/) | 本地回归测试；测试使用临时目录和模拟/合成来源。 |
+| [`server.js`](server.js) | 主 HTTP 服务、设备配对、播放控制和页面/API 路由。 |
+| [`src/`](src/) | 后端模块：调度、点歌规则、认证、曲库、品牌、媒体传输、缓存与归档。 |
+| [`tests/`](tests/) | Node 回归测试，使用临时目录与模拟音源，不复制到运行镜像。 |
+| [`admin/`](admin/) 与 [`public/`](public/) | 管理后台、点歌/播放页面、主题及内置静态资源。 |
+| [`docs/`](docs/) | 使用流程图等文档资源。 |
+| [`docker-compose.yml`](docker-compose.yml)、[`Dockerfile`](Dockerfile)、[`Dockerfile.qq`](Dockerfile.qq) | 飞牛 Compose 部署定义及容器构建文件。 |
 
 ## 许可与第三方服务
 

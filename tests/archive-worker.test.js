@@ -6,7 +6,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
 const {setTimeout:delay}=require('node:timers/promises');
-const worker=require('./archive-worker');
+const worker=require('../src/archive-worker');
 function wav(value=0){
  const b=Buffer.alloc(16044);b.write('RIFF');b.writeUInt32LE(b.length-8,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(8000,24);b.writeUInt32LE(16000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(16000,40);b[44]=value;return b;
 }

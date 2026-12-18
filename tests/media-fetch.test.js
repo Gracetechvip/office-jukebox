@@ -6,7 +6,7 @@ const {once} = require('node:events');
 const {Readable} = require('node:stream');
 const {text} = require('node:stream/consumers');
 const {setTimeout:wait} = require('node:timers/promises');
-const mediaFetch = require('./media-fetch');
+const mediaFetch = require('../src/media-fetch');
 
 async function upstream(t, handler) {
   const server = http.createServer(handler);

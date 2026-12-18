@@ -23,7 +23,7 @@ test('persistent mixed queue and offline audio', async t=>{
   const base=await listen(upstream);
   Object.assign(process.env,{DATA_DIR:dir,NETEASE_URL:base,QQ_URL:base,MUSIC_SOURCES:'netease,qq',PREFETCH_COUNT:'2',CACHE_MAX_MB:'2'});
   t.after(async()=>{await new Promise(r=>app.close(r));upstream.close(); if(path.dirname(dir)===require('node:os').tmpdir() && path.basename(dir).startsWith('jukebox-test-'))fs.rmSync(dir,{recursive:true});});
-  let host=await listen(app=require('./server'));
+  let host=await listen(app=require('../server'));
   const get=async p=>(await fetch(host+'/api/'+p)).json();
   let cookie='';
   const post=async(p,b,id='')=>{
@@ -35,8 +35,8 @@ test('persistent mixed queue and offline audio', async t=>{
   for(let i=0;i<80 && (await get('cache')).files!==3;i++)await wait(25);
   assert.equal((await get('cache')).files,3);
   const count=calls; offline=true;
-  await new Promise(r=>app.close(r)); delete require.cache[require.resolve('./server')];
-  host=await listen(app=require('./server'));
+  await new Promise(r=>app.close(r)); delete require.cache[require.resolve('../server')];
+  host=await listen(app=require('../server'));
   const q=(await get('queue')).queue;
   assert.equal(q.length,3);
   await post('auth/setup',{account:'testowner',password:'test-only-123'});
@@ -61,7 +61,7 @@ test('persistent mixed queue and offline audio', async t=>{
 
 test('play page retries same track at last position and resends lost ended', async ()=>{
   const vm = require('node:vm');
-  const html = fs.readFileSync(path.join(__dirname,'public/play.html'),'utf8');
+  const html = fs.readFileSync(path.join(__dirname,'..','public','play.html'),'utf8');
   const elements = {}, events = {}, timers = [], sent = [];
   const document = {addEventListener(){},getElementById(id){
     return elements[id] ||= {style:{},querySelectorAll(){return [];},addEventListener(k,fn){events[id+k]=fn;},load(){this.currentTime=0;},play(){return Promise.resolve();}};

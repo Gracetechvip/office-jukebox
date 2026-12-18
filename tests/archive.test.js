@@ -11,8 +11,8 @@ const {promisify}=require('node:util');
 const {setTimeout:delay}=require('node:timers/promises');
 const {DatabaseSync}=require('node:sqlite');
 const exec=promisify(execFile);
-const archive=require('./archive');
-const createLibrary=require('./library');
+const archive=require('../src/archive');
+const createLibrary=require('../src/library');
 const transfer=archive.transfer;
 
 function wavValue(value=0){const b=Buffer.alloc(16044);b.write('RIFF');b.writeUInt32LE(b.length-8,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(8000,24);b.writeUInt32LE(16000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(16000,40);b[44]=value;return b;}

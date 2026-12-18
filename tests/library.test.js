@@ -9,7 +9,7 @@ const {DatabaseSync}=require('node:sqlite');
 const {once}=require('node:events');
 const {setTimeout:delay}=require('node:timers/promises');
 const {spawnSync}=require('node:child_process');
-const library=require('./library');
+const library=require('../src/library');
 function wav(){
   const out=Buffer.alloc(16044);out.write('RIFF');out.writeUInt32LE(out.length-8,4);out.write('WAVEfmt ',8);out.writeUInt32LE(16,16);out.writeUInt16LE(1,20);out.writeUInt16LE(1,22);out.writeUInt32LE(8000,24);out.writeUInt32LE(16000,28);out.writeUInt16LE(2,32);out.writeUInt16LE(16,34);out.write('data',36);out.writeUInt32LE(16000,40);return out;
 }

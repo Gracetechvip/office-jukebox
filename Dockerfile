@@ -1,7 +1,8 @@
 FROM node:24-alpine
 RUN apk add --no-cache ffmpeg
 WORKDIR /app
-COPY server.js archive.js archive-worker.js audio-cache.js media-fetch.js auth.js scheduler.js office.js library.js branding.js ./
+COPY server.js ./
+COPY src ./src
 COPY admin ./admin
 COPY public ./public
 ENV PORT=3303 \

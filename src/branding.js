@@ -37,10 +37,11 @@ async function convert(dir,field,url){
   finally{await fs.promises.unlink(input).catch(()=>{});}
 }
 module.exports=function({db,dataDir,json,auth,readBody}){
-  const base=path.join(dataDir,'branding'),builtin=path.join(__dirname,'public','defaults');
+  const assets=path.join(__dirname,'..','public');
+  const base=path.join(dataDir,'branding'),builtin=path.join(assets,'defaults');
   // The original office ICO declares 256px but embeds a 512px image. Serve
   // normalized copies only for that exact file; respect replacement ICOs.
-  const officeFile=path.join(__dirname,'public','favicon.ico');
+  const officeFile=path.join(assets,'favicon.ico');
   const officeHash=fs.existsSync(officeFile)?createHash('sha256').update(fs.readFileSync(officeFile)).digest('hex'):'';
   const normalized=officeHash==='1d1f3c9b44962336ea1ae60d4817b990bd105ce2b95258bfe6e15e8797c8f3ae';
   db.exec('CREATE TABLE IF NOT EXISTS branding (id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL)');
@@ -129,7 +130,7 @@ module.exports=function({db,dataDir,json,auth,readBody}){
     if(!Object.hasOwn(files,p))return false;
     const category=p.startsWith('/favicon')?'favicon':p.startsWith('/apple')?'apple':p.startsWith('/icon-')?'android':null;
     const id=p==='/cover.jpg'?state.cover:category&&!state[category]?'':state.logo;
-    let fallback=p==='/cover.jpg'?path.join(__dirname,'public','cover.jpg'):path.join(builtin,p.slice(1));
+    let fallback=p==='/cover.jpg'?path.join(assets,'cover.jpg'):path.join(builtin,p.slice(1));
     if(category==='favicon'&&normalized)fallback=path.join(builtin,'office',p.slice(1));
     else if(p==='/favicon.ico'&&officeHash)fallback=officeFile;
     const selected=id?path.join(base,id,p.slice(1)):fallback;

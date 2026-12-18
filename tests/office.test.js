@@ -3,8 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {DatabaseSync} = require('node:sqlite');
-const office = require('./office');
-const scheduler = require('./scheduler');
+const office = require('../src/office');
+const scheduler = require('../src/scheduler');
 
 function setup(t) {
   const db = new DatabaseSync(':memory:');

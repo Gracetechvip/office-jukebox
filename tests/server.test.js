@@ -14,7 +14,7 @@ process.env.NETEASE_URL='http://127.0.0.1:1';
 process.env.PREFETCH_COUNT='0';
 process.env.CACHE_MAX_MB='0';
 process.env.MUSIC_SOURCES='netease';
-const server=require('./server');
+const server=require('../server');
 
 test('archive status is public, guests can request, and storage usage is available',async t=>{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));

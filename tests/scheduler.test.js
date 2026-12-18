@@ -5,7 +5,7 @@ const {DatabaseSync} = require('node:sqlite');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const create = require('./scheduler');
+const create = require('../src/scheduler');
 
 const song = (id,source='netease') => ({id:String(id),source,title:`曲目${id}`});
 const ids = rows => rows.map(t=>t.id);

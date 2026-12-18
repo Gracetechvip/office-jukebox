@@ -2,15 +2,8 @@
 !Dockerfile
 !Dockerfile.qq
 !server.js
-!archive.js
-!archive-worker.js
-!audio-cache.js
-!media-fetch.js
-!scheduler.js
-!office.js
-!auth.js
-!library.js
-!branding.js
+!src/
+!src/**/*.js
 !public/
 !public/**
 !admin/

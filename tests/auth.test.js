@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
-const create = require('./auth');
+const create = require('../src/auth');
 
 function fixture(t) {
   const db = new DatabaseSync(':memory:');
