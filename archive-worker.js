@@ -154,7 +154,7 @@ module.exports=function archiveWorker({db,root,settings,resolve,onComplete=async
         for await(const data of Readable.fromWeb(body,{signal})){
           for(let i=0;i<data.length;i+=65536){
             const part=data.subarray(i,i+65536),rate=Number(settings().speedMB)*1048576;
-            if(rate>0){nextSlot=Math.max(nextSlot,Date.now())+part.length/rate*1000;await sleep(nextSlot-Date.now(),null,{signal});}
+            if(rate>0){nextSlot=Math.max(nextSlot,Date.now())+part.length/rate*1000;await sleep(Math.max(0,nextSlot-Date.now()),null,{signal});}
             signal.throwIfAborted();check(part.length);
             if(head.length<16)head=Buffer.concat([head,part.subarray(0,16-head.length)]);
             // The bounded check + write is synchronous across all running jobs.

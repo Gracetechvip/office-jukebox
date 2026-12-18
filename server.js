@@ -49,6 +49,16 @@ const library = require('./library')({db,json,readBody,root:process.env.MUSIC_RO
   search:q=>multiSearch(q,SOURCES.filter(s=>s!=='local'))});
 const archive=require('./archive')({db,root:archiveRoot,hosts:process.env.ARCHIVE_HOSTS||'',library,neteaseLevel:NETEASE_LEVEL});
 let pair=null,command=null;
+// Guests may request a save without an admin session, but only at a small,
+// per-address rate. Authenticated admins are not limited here.
+const guestArchive=new Map();
+function guestArchiveAllowed(req){
+  const ip=req.socket?.remoteAddress||'local',now=Date.now();
+  if(guestArchive.size>4096)for(const [k,v] of guestArchive)if(v.reset<=now)guestArchive.delete(k);
+  let r=guestArchive.get(ip);
+  if(!r||r.reset<=now){r={count:0,reset:now+60000};guestArchive.set(ip,r);}
+  return ++r.count<=30;
+}
 function digest(s){return crypto.createHash('sha256').update(s).digest('hex');}
 function paired(req){
   const m=/(?:^|;\s*)jukebox_device=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie||'');
@@ -339,9 +349,9 @@ const server = http.createServer(async (req, res) => {
         localTotal:db.prepare('SELECT COUNT(*) AS n FROM music_library').get().n});
       if(p==='/api/admin/action'&&req.method==='POST')return await adminAction(req,res);
     }
+    if(p==='/api/archive/request'&&req.method==='POST'&&!user&&!guestArchiveAllowed(req))return json(res,429,{error:'保存申请过于频繁，请稍后再试'});
     if((p==='/api/archive/status'||p==='/api/archive/request')&&await archive.handle(req,res,u,user,readBody,json))return;
-    if(p==='/api/archive/status'&&req.method==='GET')return json(res,401,{error:'请先登录管理后台'});
-    if(p==='/api/archive/request'&&req.method==='POST')return json(res,403,{error:'保存申请仅登录管理员可用'});
+    if(p==='/api/archive/status'||p==='/api/archive/request')return json(res,405,{error:'不支持该请求方式'});
     if((p.startsWith('/api/stream/')||p.startsWith('/api/library/audio/'))&&!paired(req)&&!user)return json(res,403,{error:'需要播放端配对'});
     if((p.startsWith('/api/admin/library')||p.startsWith('/api/library/'))&&await library.handle(req,res,p,user))return;
     const queue=scheduler.queue;
@@ -446,9 +456,9 @@ const server = http.createServer(async (req, res) => {
       leader.duration = Number(b.duration) || leader.duration || 0;
       if (b.uid) leader.uid = String(b.uid);
       if(leader.playing){
-        if(scheduler.started(b.uid))archive.playlist(null,scheduler.queue[0]);
+        scheduler.started(b.uid);
         const update=Promise.resolve().then(()=>archive.started(b.uid,{position:leader.position,duration:leader.duration})).catch(e=>console.error('[archive] listening update failed',e.code||e.name));
-        if(!archive.snapshot().usage.available&&!Object.keys(process.env).some(k=>k==='ARCHIVE_ROOT'))await update;
+        if(!archive.usage().available&&!process.env.ARCHIVE_ROOT)await update;
       }
       const pending=command;command=null;
       return json(res, 200, { ok: true, head: scheduler.queue[0] || null, leader: leaderSnapshot(),command:pending });

@@ -576,7 +576,7 @@
   });
   audio.addEventListener('ended', function(){
     if (mode !== 'leader' || !currentUid || !audio.ended || audio.error) return;
-    if (repeatOne && queue.length===1){ resumeAt = 0; audio.currentTime = 0; audio.play(); return; }
+    if (repeatOne){ resumeAt = 0; audio.currentTime = 0; audio.play(); return; }
     endReason='ended';pendingEnd = currentUid; advance();
   });
   audio.addEventListener('error', function(){

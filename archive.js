@@ -6,6 +6,7 @@
 const https=require('node:https');
 const dns=require('node:dns').promises;
 const net=require('node:net');
+const fs=require('node:fs');
 const path=require('node:path');
 const {Readable}=require('node:stream');
 const G=1e9;
@@ -26,10 +27,13 @@ function folderOk(v){
   if(v.split('/').some(s=>!s||s==='.'||s==='..'||s.endsWith('.')||s.endsWith(' ')||/^(con|aux|prn|nul|com\d|lpt\d)(\.|$)/i.test(s)||Array.from(s).length>44))fail(400,'归档子目录无效');
   return v;
 }
+const blocked=new net.BlockList();
+for(const [subnet,bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.168.0.0',16],['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',4],['240.0.0.0',4]])blocked.addSubnet(subnet,bits,'ipv4');
+for(const [subnet,bits] of [['::',128],['::1',128],['fc00::',7],['fe80::',10],['ff00::',8],['2001:db8::',32]])blocked.addSubnet(subnet,bits,'ipv6');
 function publicAddress(address){
-  if(net.isIP(address)===4){const a=address.split('.').map(Number);return !(a[0]===0||a[0]===10||a[0]===127||a[0]>=224||a[0]===169&&a[1]===254||a[0]===192&&a[1]===168||a[0]===172&&a[1]>=16&&a[1]<=31||a[0]===100&&a[1]>=64&&a[1]<=127||a[0]===192&&a[1]===0&&a[2]===0||a[0]===192&&a[1]===0&&a[2]===2||a[0]===198&&a[1]===18||a[0]===198&&a[1]===19||a[0]===198&&a[1]===51&&a[2]===100||a[0]===203&&a[1]===0&&a[2]===113);}
-  if(net.isIP(address)===6){const low=address.toLowerCase();if(low.startsWith('::ffff:'))return publicAddress(low.slice(7));return /^2[0-3][0-9a-f]:|^2001:(4|6|7|8|9|a|b|c|d|e|f)[0-9a-f]?:|^2400:cb00:|^2606:4700:|^3[a-f][0-9a-f]{2}:/.test(low);}
-  return false;
+  const family=net.isIP(address);if(!family)return false;
+  if(family===6&&address.toLowerCase().startsWith('::ffff:'))return publicAddress(address.slice(7));
+  return !blocked.check(address,family===6?'ipv6':'ipv4');
 }
 function authorizedUrl(raw,allowed){
   let u;
@@ -42,9 +46,9 @@ function transfer(url,allowed,signal,connect=connectHttps){
   return new Promise((resolve,reject)=>{
     let done=false,req;
     const end=(error,value)=>{if(done)return;done=true;clearTimeout(timeout);signal.removeEventListener('abort',abort);error?reject(error):resolve(value);};
-    const abort=()=>{const e=Error('授权下载已取消');e.publicMessage=e.message;req?.destroy();end(e);};
+    const abort=()=>{const e=Error('授权下载已取消');req?.destroy();end(e);};
     signal.addEventListener('abort',abort,{once:true});if(signal.aborted)return abort();
-    const timeout=setTimeout(()=>{const e=Error('授权下载超时');e.publicMessage=e.message;req?.destroy();end(e);},25000);
+    const timeout=setTimeout(()=>{const e=Error('授权下载超时');req?.destroy();end(e);},25000);
     try{
       const u=authorizedUrl(url,allowed);
       req=connect(u,{signal,timeout:15000,servername:u.hostname,headers:{Accept:'audio/*, application/octet-stream;q=0.8','Accept-Encoding':'identity','User-Agent':'Jukebox-Archive/1.0'}},r=>{
@@ -71,7 +75,7 @@ module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',
   root=path.resolve(root);
   const allowed=String(hosts).split(',').map(x=>x.trim().toLowerCase().replace(/\.$/,'')).filter(x=>/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(x)&&x.includes('.'));
   db.exec(`CREATE TABLE IF NOT EXISTS archive_settings(singleton INTEGER PRIMARY KEY CHECK(singleton=1),config TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS archive_stats(song TEXT PRIMARY KEY,plays INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS archive_stats(song TEXT PRIMARY KEY,plays INTEGER NOT NULL DEFAULT 0,meta TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS archive_requests(src TEXT NOT NULL,track TEXT NOT NULL,song TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','rejected','approved')),reason TEXT NOT NULL DEFAULT '',at INTEGER NOT NULL,PRIMARY KEY(src,track));
     CREATE TABLE IF NOT EXISTS archive_sources(src TEXT NOT NULL,track TEXT NOT NULL,song TEXT NOT NULL,url TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'url',at INTEGER NOT NULL,PRIMARY KEY(src,track));
     CREATE TABLE IF NOT EXISTS archive_links(src TEXT NOT NULL,track TEXT NOT NULL,song TEXT NOT NULL,local_id TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(src,track));
@@ -81,6 +85,7 @@ module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',
     CREATE TABLE IF NOT EXISTS archive_counted(song TEXT NOT NULL,uid TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(song,uid));
     CREATE TABLE IF NOT EXISTS archive_listen(song TEXT NOT NULL,uid TEXT NOT NULL,elapsed REAL NOT NULL DEFAULT 0,plays INTEGER NOT NULL DEFAULT 0,at INTEGER NOT NULL,high REAL NOT NULL DEFAULT 0,PRIMARY KEY(song,uid));`);
   if(!db.prepare('PRAGMA table_info(archive_listen)').all().some(c=>c.name==='high'))db.exec('ALTER TABLE archive_listen ADD COLUMN high REAL NOT NULL DEFAULT 0');
+  if(!db.prepare('PRAGMA table_info(archive_stats)').all().some(c=>c.name==='meta'))db.exec("ALTER TABLE archive_stats ADD COLUMN meta TEXT NOT NULL DEFAULT ''");
   if(db.prepare('SELECT type FROM pragma_table_info(\'archive_listen\') WHERE name=\'elapsed\'').get()?.type?.toUpperCase()==='INTEGER')db.exec('UPDATE archive_listen SET elapsed=CAST(high AS REAL)');
   const getListen=db.prepare('SELECT elapsed,high FROM archive_listen WHERE song=? AND uid=?'),getCounted=db.prepare('SELECT at FROM archive_counted WHERE song=? AND uid=?');
   const selectSettings=db.prepare('SELECT config FROM archive_settings WHERE singleton=1'),writeSettings=db.prepare('INSERT INTO archive_settings VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config');
@@ -94,7 +99,20 @@ module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',
     for(const k of ['auto','onPlaylist','preferLocal'])if(Object.hasOwn(patch,k)){if(typeof patch[k]!=='boolean')fail(400,'开关参数无效');next[k]=patch[k];}
     return next;
   }
-  function usage(){return worker?worker.usage():{usedBytes:0,freeBytes:0,available:false};}
+  // Report storage before the first job (or before the worker exists) without
+  // paying for a worker and its open handles. Refreshed at most every 15s.
+  let usageAt=0,usageValue=null;
+  function localUsage(){
+    if(usageValue&&Date.now()-usageAt<15000)return usageValue;
+    usageAt=Date.now();
+    try{
+      const st=fs.statfsSync(root);let used=0;
+      (function walk(dir){for(const ent of fs.readdirSync(dir,{withFileTypes:true})){const file=path.join(dir,ent.name);if(ent.isDirectory())walk(file);else if(ent.isFile())used+=fs.lstatSync(file).size;}})(root);
+      usageValue={usedBytes:used,freeBytes:st.bavail*st.bsize,available:true};
+    }catch{usageValue={usedBytes:0,freeBytes:0,available:false};}
+    return usageValue;
+  }
+  function usage(){return worker?worker.usage():localUsage();}
   function storageSettings(){return {quotaBytes:config.quotaGB*G,reserveBytes:config.reserveGB*G,folder:config.folder,concurrency:config.concurrency,retries:config.retries,speedMB:config.speedMB};}
   function authorized(song){const source=sourceRow.get(song.source,song.id);if(!source)return false;try{return authorizedUrl(source.kind==='netease-download'?'https://'+allowed[0]+'/download':source.url,allowed)&&(!source.kind||source.kind==='url'||source.kind==='netease-download');}catch{return false;}}
   async function resolve(song,signal){
@@ -109,7 +127,12 @@ module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',
       url=item.url;
     }
     let u;try{u=authorizedUrl(url,allowed);}catch(e){throw Object.assign(Error(e.publicMessage||'授权来源未提供完整音频'),{publicMessage:e.publicMessage||'授权来源未提供完整音频'});}
-    try{return await fetchAuthorized(u.href,allowed,signal);}catch(e){throw Object.assign(Error('授权来源未提供完整音频'),{publicMessage:e.status===403||e.status===400?e.publicMessage:'授权来源未提供完整音频，请检查授权链接或来源权限'});}
+    try{return await fetchAuthorized(u.href,allowed,signal);}catch(e){
+      // Deterministic authorization/format failures must not be retried.
+      // Network, TLS, proxy and timeout errors stay retryable so `retries` works.
+      if(e.status===400||e.status===403)throw Object.assign(Error(e.publicMessage||'授权来源未提供完整音频'),{publicMessage:e.publicMessage||'授权来源未提供完整音频',status:e.status});
+      throw e;
+    }
   }
   async function ne(p,opt){let url=(process.env.NETEASE_URL||'http://netease:3300').replace(/\/+$/, '')+p;
     const cookie=await neteaseCookie?.();if(cookie)url+=(url.includes('?')?'&':'?')+'cookie='+encodeURIComponent(cookie);
@@ -153,7 +176,7 @@ module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',
   }
   function snapshot(){return {settings:{...config},root,usage:usage(),
     requests:getReq.all().map(r=>({song:publicSong(r),status:r.status,reason:r.reason,at:r.at})),jobs:status(),
-    popular:db.prepare('SELECT song,plays FROM archive_stats ORDER BY plays DESC,song ASC LIMIT 200').all().map(r=>({song:{source:r.song.split(':')[0],id:r.song.slice(r.song.indexOf(':')+1)},plays:r.plays})),
+    popular:db.prepare('SELECT song,plays,meta FROM archive_stats ORDER BY plays DESC,song ASC LIMIT 200').all().map(r=>{let t=null;try{t=r.meta?JSON.parse(r.meta):null;}catch{}if(!t){const i=r.song.indexOf(':');t={source:r.song.slice(0,i),id:r.song.slice(i+1)};}return {song:t,plays:r.plays};}),
     links:getLinks.all().map(r=>({song:publicSong(r),local:library.find(r.local_id)})).filter(x=>x.local),allowedHosts:allowed,
     sources:getSrc.all().map(r=>({song:publicSong(r),host:r.kind==='netease-download'?'网易云独立下载接口':new URL(r.url).hostname}))};
   }
@@ -177,15 +200,14 @@ module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',
   async function handle(req,res,url,user,readBody,json){
     const p=url.pathname,method=req.method;
     if(p==='/api/archive/status'&&method==='GET'){
-      if(!user)return json(res,401,{error:'请先登录管理后台'});
       const items=[];const seen=new Set();
       for(const r of getReq.all().map(r=>publicSong(r)).concat(getSrc.all().map(r=>publicSong(r)),getLinks.all().map(r=>publicSong(r)),worker?worker.jobs().filter(j=>!['done','failed','cancelled'].includes(j.status)).map(j=>j.song):[])){
         const k=key(r);if(seen.has(k))continue;seen.add(k);items.push({source:r.source,id:r.id,status:statusItem(r).status});}
-      return json(res,200,{items});
+      json(res,200,{items,canRequest:true});return true;
     }
     if(p==='/api/archive/request'&&method==='POST'){
-      if(!user)return json(res,401,{error:'请先登录管理后台'});
-      try{return json(res,200,{ok:true,status:request(song(await readBody(req)))});}catch(e){return json(res,e.status||400,{error:e.publicMessage||'申请失败'});}
+      try{json(res,200,{ok:true,status:request(song(await readBody(req)))});}catch(e){json(res,e.status||400,{error:e.publicMessage||'申请失败'});}
+      return true;
     }
     return false;
   }
@@ -245,7 +267,7 @@ module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',
     const counted=getCounted.get(key(song),uid);
     if(!counted&&elapsed>=Math.min(1000,duration)){
       db.prepare('INSERT INTO archive_counted(song,uid,at) VALUES(?,?,?)').run(key(song),uid,when);
-      db.prepare('INSERT INTO archive_stats(song,plays) VALUES(?,1) ON CONFLICT(song) DO UPDATE SET plays=plays+1').run(key(song));
+      db.prepare("INSERT INTO archive_stats(song,plays,meta) VALUES(?,1,?) ON CONFLICT(song) DO UPDATE SET plays=plays+1,meta=CASE WHEN excluded.meta<>'' THEN excluded.meta ELSE archive_stats.meta END").run(key(song),JSON.stringify(song));
     }
     const stat=getStats.get(key(song))?.plays||0;
     const high=merged.length?merged.at(-1)[1]:now;
@@ -256,8 +278,10 @@ module.exports=function archive({db,root,hosts='',library,neteaseLevel='exhigh',
     return {elapsed,plays:stat};
   }
   let schedulerHead=()=>null,songInput=null;
-  function playlist(uid,song){if(!song||song.source==='local')return;const existing=uid&&db.prepare('SELECT song FROM archive_playlist WHERE uid=?').get(uid);if(uid)db.prepare('INSERT OR IGNORE INTO archive_playlist(uid,song) VALUES(?,?)').run(uid,JSON.stringify(song));
-    if(config.auto&&config.onPlaylist&&(!existing||JSON.parse(existing.song).source!==song.source||JSON.parse(existing.song).id!==song.id))request(song,'auto',{added:true});}
+  // "Added to the auto playlist" is a deliberate event, not every playback
+  // start. request() already deduplicates the same song, so no extra state is
+  // needed here and a missing uid can no longer break the trigger.
+  function playlist(uid,song){if(!song||song.source==='local')return;if(config.auto&&config.onPlaylist)request(song,'auto',{added:true});}
   function refresh(){return worker?.refresh();}
   async function close(){if(worker){stopping=worker.close();worker=null;await stopping;stopping=null;}}
   return {handle,adminAction,started,playlist,refresh,close,linkFor,snapshot,settings,usage,authorized,request,setCookie:get=>{neteaseCookie=get;},setExisting:()=>{worker=getWorker();},setScheduler:(get,normalize)=>{schedulerHead=get;songInput=normalize;}};

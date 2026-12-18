@@ -160,3 +160,25 @@ test('pre-authorization policy auto-enqueues only when enabled and source is aut
   assert.equal(s.api.snapshot().requests.find(r=>r.song.id==='reject').status,'rejected');
   assert.equal(s.api.request(rejected,'admin',{manual:true}),'rejected');
 });
+
+test('public IPv6 addresses are accepted while private ranges are rejected',()=>{
+  assert.equal(archive.publicAddress('8.8.8.8'),true);
+  assert.equal(archive.publicAddress('2001:4860:4860::8888'),true);
+  assert.equal(archive.publicAddress('2a00:1450:4001::1'),true);
+  assert.equal(archive.publicAddress('2606:4700::1'),true);
+  assert.equal(archive.publicAddress('10.0.0.1'),false);
+  assert.equal(archive.publicAddress('192.168.1.2'),false);
+  assert.equal(archive.publicAddress('::1'),false);
+  assert.equal(archive.publicAddress('fe80::1'),false);
+  assert.equal(archive.publicAddress('2001:db8::1'),false);
+});
+
+test('popular ranking keeps song metadata for the admin page',async t=>{
+  const s=await makeSetup(t,{makeWav:false});
+  s.db.prepare('INSERT INTO archive_stats(song,plays,meta) VALUES(?,?,?)').run('netease:abc',3,JSON.stringify({source:'netease',id:'abc',title:'晴天',artist:'周杰伦',album:'叶惠美',duration:269}));
+  const top=s.api.snapshot().popular[0];
+  assert.equal(top.plays,3);
+  assert.equal(top.song.title,'晴天');
+  assert.equal(top.song.artist,'周杰伦');
+  assert.equal(top.song.duration,269);
+});

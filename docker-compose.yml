@@ -37,28 +37,27 @@ services:
     container_name: jukebox
     restart: unless-stopped
     ports:
-      - "3303:3303"
+      - "${PORT:-3303}:${PORT:-3303}"
     depends_on:
       - netease
       - qq
     environment:
-      PORT: "3303"                 # 容器内也监听 3303
-      MUSIC_SOURCES: "netease,qq"      # 想只用网易云就改成 "netease"
+      PORT: "${PORT:-3303}"            # 容器内也监听此端口
+      MUSIC_SOURCES: "${MUSIC_SOURCES:-netease,qq}" # 只用本地可设为空
       NETEASE_URL: "http://netease:3300"
-      NETEASE_LEVEL: "exhigh"          # 老机型建议 standard/higher
+      NETEASE_LEVEL: "${NETEASE_LEVEL:-exhigh}" # 老机型建议 standard/higher
       QQ_URL: "http://qq:3301"
-      QQ_TYPE: "M500"                  # QQ 音质：M500(128) M800(320) F000(无损)
-      CACHE_MAX_MB: "2048"             # 完整音频缓存上限，0 关闭
-      PREFETCH_COUNT: "2"              # 除当前歌曲以外提前缓存的首数（0–5）
+      QQ_TYPE: "${QQ_TYPE:-M500}"      # QQ 音质：M500(128) M800(320) F000(无损)
+      CACHE_MAX_MB: "${CACHE_MAX_MB:-2048}" # 完整音频缓存上限，0 关闭
+      PREFETCH_COUNT: "${PREFETCH_COUNT:-2}" # 除当前歌曲以外提前缓存的首数（0–5）
       ARCHIVE_ROOT: "/downloads"       # 独立可写归档挂载，数据库限额与目录在此根内调整
-      ARCHIVE_DIR: "/vol3/1000/WWW/Music" # 飞牛上的实际归档路径；不要开放为网站静态目录
-      ARCHIVE_HOSTS: ""                # 逗号分隔的授权长期音频下载域名；空值不发起下载
+      ARCHIVE_HOSTS: "${ARCHIVE_HOSTS:-}" # 逗号分隔的授权长期音频下载域名；空值不发起下载
       TZ: "Asia/Shanghai"
     volumes:
       - ./jukebox-data:/app/data       # 数据库、缓存、网易云凭证
       - ${MUSIC_DIR:-./music}:/music:ro
       - type: bind
-        source: ${ARCHIVE_DIR:-/vol3/1000/WWW/Music}
+        source: ${ARCHIVE_DIR:-./archive}
         target: /downloads
         read_only: false
         bind:

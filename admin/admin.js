@@ -69,7 +69,7 @@ async function update(quiet=false){
  try{
  const url=page==='downloads'?'archive':page==='branding'?'branding':page==='users'?'users':page==='library'?'library?q='+encodeURIComponent(query):'state';
  const r=page==='profile'?{}:await api('admin/'+url);
- const snapshot=['history','queue','playlist','overview'].includes(page)&&owner()&&token===requestNo?await api('admin/archive').catch(()=>null):null;
+ const snapshot=['history','playlist'].includes(page)&&owner()&&token===requestNo?await api('admin/archive').catch(()=>null):null;
  if(page==='library'&&!quiet&&token===requestNo)data=await api('admin/state');
  if(token!==requestNo||!me)return;
  const signature=JSON.stringify([page,filter,offset,query,dlTab,dlStatus,r,snapshot]);
@@ -91,26 +91,26 @@ function brandPage(){
  const picture=(key,title,help)=>`<div class="brand-upload"><img id="preview-${key}" alt="${title}预览" src="/${key==='logo'?'logo.png':'cover.jpg'}?v=${config.version}"><div class="grow"><h3>${title}</h3><small>${help}</small><div class="toolrow"><label class="btn action quiet upload-label">选择图片<input type="file" class="file-input" id="pick-${key}" accept="image/png,image/jpeg" aria-label="上传${title}"></label><button type="button" class="btn action quiet" id="remove-${key}">恢复默认</button></div></div></div>`;
  const flags=[['favicon','浏览器标签页 · ICO / PNG'],['apple','iPhone 主屏幕 · 180 px'],['android','Android 桌面 · 192 / 512 px']];
  const themes=['保留各页原始默认主题','暮色声场','松绿唱片','琥珀磁带','绯霞沉浸','冰川玻璃','银色功放'];
- $('main').innerHTML=`<div class="between titlebar"><h1>品牌设置</h1>${button('全部恢复默认','resetBrand')}</div><form id="brandForm"><div class="split"><div class="stacked">${panel('<h2>站点信息</h2>'+field('siteName','系统名称',config.name,'required maxlength="24"')+field('welcome','点歌台欢迎语',config.welcome,'maxlength="80"')+`<label class="entry">默认主题<select name="theme">${themes.map((label,i)=>{const code=' abcdef'[i].trim();return `<option value="${code}" ${code===config.theme?'selected':''}>${label}</option>`}).join('')}</select></label><small>用户自己选过的主题会优先保留。</small>`)}${panel('<h2>默认专辑封面</h2>'+picture('cover','缺省封面','仅在歌曲没有封面时使用，居中裁成方形。'))}</div><div class="stacked">${panel('<h2>网站标识</h2>'+picture('logo','系统 Logo','PNG 或 JPG，每张最多 5 MB，建议 1024 × 1024。')+'<h3>将 Logo 用作</h3>'+flags.map(([key,label])=>`<label class="brand-option"><input type="checkbox" name="${key}" ${config[key]?'checked':''}>${label}</label>`).join('')+'<small>取消勾选的设备使用内置图标。已添加的桌面快捷方式可能需要重新添加。</small>')}${panel('<div class="brand-demo"><img id="brandMark" alt="" src="/logo.png"><div><b id="previewName"></b><small id="previewWelcome"></small></div></div>'+submit('保存品牌设置'))}</div></div></form>`;
+  $('main').innerHTML=`<div class="between titlebar"><h1>品牌设置</h1>${button('全部恢复默认','resetBrand')}</div><form id="brandForm"><div class="split"><div class="stacked">${panel('<h2>站点信息</h2>'+field('siteName','系统名称',config.name,'required maxlength="24"')+field('welcome','点歌台欢迎语',config.welcome,'maxlength="80"')+`<label class="entry">默认主题<select name="theme">${themes.map((label,i)=>{const code=' abcdef'[i].trim();return `<option value="${code}" ${code===config.theme?'selected':''}>${label}</option>`}).join('')}</select></label><small>用户自己选过的主题会优先保留。</small>`)}${panel('<h2>默认专辑封面</h2>'+picture('cover','缺省封面','仅在歌曲没有封面时使用，居中裁成方形。'))}</div><div class="stacked">${panel('<h2>网站标识</h2>'+picture('logo','系统 Logo','PNG 或 JPG，每张最多 5 MB，建议 1024 × 1024；只保留最近上传的 3 个 Logo。')+'<h3>将 Logo 用作</h3>'+flags.map(([key,label])=>`<label class="brand-option"><input type="checkbox" name="${key}" ${config[key]?'checked':''}>${label}</label>`).join('')+'<small>取消勾选的设备使用内置图标。已添加的桌面快捷方式可能需要重新添加。</small>')}${panel('<div class="brand-demo"><img id="brandMark" alt="" src="/logo.png"><div><b id="previewName"></b><small id="previewWelcome"></small></div></div>'+submit('保存品牌设置'))}</div></div></form>`;
   const form=$('brandForm');form.changes={};form.version=config.version;
-  const choices=document.createElement('div');choices.className='brand-presets';
-  choices.innerHTML=['company1','company2'].map((key,i)=>`<button type="button" data-preset="${key}" aria-pressed="${config.preset===key}"><img src="/api/admin/branding/${key}.png" alt=""><span>公司方案 ${i+1}</span></button>`).join('');
-  $('preview-logo').closest('.brand-upload').after(choices);
-  function markPreset(key){choices.querySelectorAll('button').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.preset===key)));}
+  const history=document.createElement('div');history.className='brand-presets';history.hidden=!(config.logos||[]).length;
+  history.innerHTML=(config.logos||[]).map((item,i)=>`<button type="button" data-logo="${esc(item.id)}" aria-pressed="${config.logoId===item.id}"><img src="${esc(item.url)}" alt=""><span>最近上传 ${i+1}</span></button>`).join('');
+  $('preview-logo').closest('.brand-upload').after(history);
+  function markLogo(id){history.querySelectorAll('button').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.logo===id)));}
  form.oninput=()=>{$('previewName').textContent=$('siteName').value;$('previewWelcome').textContent=$('welcome').value};form.oninput();
  for(const key of ['logo','cover']){
    const pick=$('pick-'+key),img=$('preview-'+key);
    const show=src=>{img.src=src;if(key==='logo')$('brandMark').src=src};
-   if(key==='logo')choices.onclick=e=>{
-     const target=e.target.closest('button[data-preset]');if(!target)return;
-     pick.value='';form.changes.logo=target.dataset.preset;markPreset(form.changes.logo);show(target.querySelector('img').src);
-   };
+    if(key==='logo')history.onclick=e=>{
+      const target=e.target.closest('button[data-logo]');if(!target)return;
+      pick.value='';form.changes.logo=target.dataset.logo;markLogo(form.changes.logo);show(target.querySelector('img').src);
+    };
    pick.onchange=()=>{const f=pick.files[0];if(!f)return;
      if(!['image/png','image/jpeg'].includes(f.type)||f.size>5242880){pick.value='';notify('请选择 5 MB 以内的 PNG 或 JPG 图片');return}
-     if(key==='logo')markPreset('');
+     if(key==='logo')markLogo('');
      form.changes[key]=f;fileURL(f).then(url=>{if(form.isConnected&&form.changes[key]===f)show(url)}).catch(()=>notify('图片读取失败'));
    };
-   $('remove-'+key).onclick=()=>{pick.value='';form.changes[key]=null;if(key==='logo')markPreset('');show(key==='logo'?'/default-logo.png':'/default-cover.jpg');};
+    $('remove-'+key).onclick=()=>{pick.value='';form.changes[key]=null;if(key==='logo')markLogo('');show(key==='logo'?'/default-logo.png':'/default-cover.jpg');};
  }
 }
 function fileURL(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('无法读取图片'));reader.readAsDataURL(file)})}
@@ -272,7 +272,7 @@ function authorize(song,approve){
 }
 async function downloadCommand(op,key,num){
  if(op==='dlTab'){
-  if(!Object.hasOwn(dlLabels,key))return;
+  if(!Object.prototype.hasOwnProperty.call(dlLabels,key))return;
   if(page!=='downloads')return navigate('downloads').then(()=>{dlTab=key;render()});
   dlTab=key;offset=0;dlStatus='all';dlQuery='';return render();
  }

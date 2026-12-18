@@ -2,9 +2,8 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {randomUUID,createHash}=require('node:crypto');
-const presets=['company1','company2'];
 const run=require('node:util').promisify(require('node:child_process').execFile);
-const defaults={name:'声屿',welcome:'欢迎点歌，一起分享好音乐',theme:'',logo:'',cover:'',favicon:true,apple:true,android:true};
+const defaults={name:'声屿',welcome:'欢迎点歌，一起分享好音乐',theme:'',logo:'',logos:[],cover:'',favicon:true,apple:true,android:true};
 const files={'/favicon.ico':'image/x-icon','/favicon-32.png':'image/png','/apple-touch-icon.png':'image/png','/icon-192.png':'image/png','/icon-512.png':'image/png','/logo.png':'image/png','/cover.jpg':'image/jpeg'};
 const escape=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const bad=message=>{throw Object.assign(Error(message),{status:400})};
@@ -46,10 +45,24 @@ module.exports=function({db,dataDir,json,auth,readBody}){
   const normalized=officeHash==='1d1f3c9b44962336ea1ae60d4817b990bd105ce2b95258bfe6e15e8797c8f3ae';
   db.exec('CREATE TABLE IF NOT EXISTS branding (id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL)');
   let state={...defaults,...JSON.parse(db.prepare('SELECT config FROM branding WHERE id=1').get()?.config||'{}')};
+  // Migration from the old built-in company presets: keep only uploaded logo
+  // ids and never reference a preset folder that no longer exists.
+  state.logos=(Array.isArray(state.logos)?state.logos:[]).filter(id=>/^[a-f0-9-]{36}$/.test(id));
+  if(state.logo&&!/^[a-f0-9-]{36}$/.test(state.logo))state.logo='';
+  if(state.logo&&!state.logos.includes(state.logo))state.logos.push(state.logo);
+  state.logos=state.logos.slice(-3);
   let writing=false;
   const version=()=>state.version||'default';
   const url=file=>file+'?v='+version();
-  function view(){return {...state,logo:!!state.logo,preset:presets.includes(state.logo)?state.logo:'',cover:!!state.cover,version:version()};}
+  const keepDirs=()=>new Set([state.logo,state.cover,...(state.logos||[])].filter(Boolean));
+  async function pruneDirs(){
+    const keep=keepDirs();
+    let dirs=[];try{dirs=await fs.promises.readdir(base);}catch{return;}
+    for(const name of dirs)if(/^[a-f0-9-]{36}$/.test(name)&&!keep.has(name))await fs.promises.rm(path.join(base,name),{recursive:true,force:true}).catch(()=>{});
+  }
+  function view(){return {...state,logo:!!state.logo,logoId:state.logo,
+    logos:(state.logos||[]).map(id=>({id,url:'/api/admin/branding/logo/'+id+'.png?v='+version()})),
+    cover:!!state.cover,version:version()};}
   function html(text,route){
     const name=escape(state.name),page=route.startsWith('/admin')?'admin':route==='/play'?'play':route.startsWith('/login')?'login':'order';
     const title={admin:'音乐管理后台',play:'播放终端',login:'音源登录',order:'点歌台'}[page];
@@ -60,11 +73,16 @@ module.exports=function({db,dataDir,json,auth,readBody}){
   }
   async function handle(req,res,u){
     const p=u.pathname;
-    const preview=/^\/api\/admin\/branding\/(company[12])\.png$/.exec(p);
+    const preview=/^\/api\/admin\/branding\/logo\/([a-f0-9-]{36})\.png$/.exec(p);
     if(preview){
       if(auth.user(req)?.role!=='owner'){json(res,403,{error:'需要超级管理员权限'});return true;}
-      const image=await fs.promises.readFile(path.join(builtin,preview[1],'icon-192.png'));
-      res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'private, no-cache'});res.end(image);return true;
+      const id=preview[1];
+      if(!(state.logos||[]).includes(id)&&state.logo!==id){json(res,404,{error:'Logo 不存在'});return true;}
+      try{
+        const image=await fs.promises.readFile(path.join(base,id,'logo.png'));
+        res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'private, no-cache'});res.end(image);
+      }catch{json(res,404,{error:'Logo 文件不存在'});}
+      return true;
     }
     if(p==='/api/admin/branding'){
       if(auth.user(req)?.role!=='owner'){json(res,403,{error:'仅超级管理员可设置品牌'});return true;}
@@ -83,17 +101,23 @@ module.exports=function({db,dataDir,json,auth,readBody}){
           for(const key of ['favicon','apple','android'])if(typeof b[key]==='boolean')next[key]=b[key];
           for(const key of ['logo','cover']){
             if(b[key]===null)next[key]='';
-            else if(key==='logo'&&presets.includes(b.logo))next.logo=b.logo;
-            else if(b[key]!==undefined){const id=randomUUID(),dir=path.join(base,id);await fs.promises.mkdir(dir,{recursive:true});created.push(id);await convert(dir,key,b[key]);next[key]=id;}
+            else if(key==='logo'&&typeof b.logo==='string'&&!/^data:image\//i.test(b.logo)){
+              if(!(state.logos||[]).includes(b.logo))bad('该 Logo 已不在最近上传列表中，请重新上传');
+              next.logo=b.logo;
+            }
+            else if(b[key]!==undefined){
+              const id=randomUUID(),dir=path.join(base,id);await fs.promises.mkdir(dir,{recursive:true});created.push(id);await convert(dir,key,b[key]);next[key]=id;
+              if(key==='logo')next.logos=[...(state.logos||[]),id].slice(-3);
+            }
           }
         }
         if(auth.user(req)?.role!=='owner'){json(res,403,{error:'请重新登录'});return true;}
         next.version=randomUUID();db.prepare('INSERT OR REPLACE INTO branding(id,config) VALUES(1,?)').run(JSON.stringify(next));
-        created.push(state.logo,state.cover);state=next;json(res,200,view());
+        created.push(state.logo,state.cover);state=next;await pruneDirs();json(res,200,view());
       }catch(e){json(res,e.status||400,{error:e.status?e.message:'未能保存，请检查图片和存储权限'});}
       finally{
         writing=false;
-        for(const id of created)if(/^[a-f0-9-]{36}$/.test(id)&&id!==state.logo&&id!==state.cover)fs.promises.rm(path.join(base,id),{recursive:true,force:true}).catch(()=>{});
+        const keep=keepDirs();for(const id of created)if(/^[a-f0-9-]{36}$/.test(id)&&!keep.has(id))fs.promises.rm(path.join(base,id),{recursive:true,force:true}).catch(()=>{});
       }
       return true;
     }
@@ -108,7 +132,7 @@ module.exports=function({db,dataDir,json,auth,readBody}){
     let fallback=p==='/cover.jpg'?path.join(__dirname,'public','cover.jpg'):path.join(builtin,p.slice(1));
     if(category==='favicon'&&normalized)fallback=path.join(builtin,'office',p.slice(1));
     else if(p==='/favicon.ico'&&officeHash)fallback=officeFile;
-    const selected=id?path.join(presets.includes(id)?builtin:base,id,p.slice(1)):fallback;
+    const selected=id?path.join(base,id,p.slice(1)):fallback;
     const buf=await fs.promises.readFile(selected).catch(()=>fs.promises.readFile(fallback));
     res.writeHead(200,{'Content-Type':files[p],'Cache-Control':'no-cache','Content-Length':buf.length});res.end(buf);return true;
   }
