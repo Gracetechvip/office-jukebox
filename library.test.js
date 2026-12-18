@@ -71,6 +71,34 @@ test('read-only local scan, metadata confirmation, persistence, byte ranges and 
  assert.equal((await patch({title:'风',cover:match.candidates[0].cover})).status,200);await post({},'admin');await status();assert.equal(create().find(song.id).title,'风');assert.deepEqual(fs.readFileSync(file),wav());
  fs.renameSync(file,file+'.gone');assert.equal(api.available(song.id),false);assert.equal((await call(url)).status,404);await post();assert.equal((await status()).total,0);
 });
+test('partial scans retain inaccessible paths and edits, but reconcile readable siblings',async t=>{
+ const {post,status,root,file,api}=await setup(t);
+ const sibling=path.join(root,'music20'),blocked=path.join(root,'blocked.wav');
+ fs.mkdirSync(sibling);fs.writeFileSync(path.join(sibling,'gone.wav'),wav());fs.writeFileSync(blocked,wav());
+ await post();assert.equal((await status()).total,3);
+ const id=api.list('海风')[0].id;
+ await post({title:'edited'},'admin','/'+id,'PATCH');
+ fs.renameSync(path.join(sibling,'gone.wav'),path.join(sibling,'new.wav'));
+ const {readdir,stat}=fs.promises;
+ t.mock.method(fs.promises,'readdir',async(dir,...args)=>{
+   if(dir===path.dirname(file))throw Object.assign(Error(),{code:'EACCES'});
+   return readdir(dir,...args);
+ });
+ t.mock.method(fs.promises,'stat',async(f,...args)=>{
+   if(f===blocked)throw Object.assign(Error(),{code:'EPERM'});
+   return stat(f,...args);
+ });
+ await post();const result=await status();assert.match(result.error,/跳过 2/);
+ assert.equal(result.total,3);assert.equal(api.find(id).title,'edited');
+ assert.equal(api.list('blocked').length,1);assert.equal(api.list('gone').length,0);assert.equal(api.list('new').length,1);
+});
+test('unreadable selected root leaves the entire index and previous scope untouched',async t=>{
+ const {post,status,root}=await setup(t);
+ fs.writeFileSync(path.join(root,'other.wav'),wav());await post();const before=await status();
+ t.mock.method(fs.promises,'readdir',async()=>{throw Object.assign(Error(),{code:'EACCES'});});
+ await post({folder:'music2'});const after=await status();
+ assert.match(after.error,/扫描失败/);assert.equal(after.folder,before.folder);assert.deepEqual(after.songs,before.songs);
+});
 test('reject folder escape and changing the scan root as ordinary admin',async t=>{
  const {post,call,root,base,status}=await setup(t);
  for(const folder of ['../','/tmp','C:\\Windows','music2/../../','\\\\server'])assert.equal((await post({folder})).status,400);
@@ -84,5 +112,13 @@ test('ffmpeg conversion to a reusable seekable MP3',async t=>{
  const {post,status,file,call,dataDir}=await setup(t);
  assert.equal(spawnSync('ffmpeg',['-v','error','-i',file,'-metadata','title=Wind',file+'.flac'],{stdio:'ignore'}).status,0);
  await post();const flac=(await status()).songs.find(x=>x.filename.endsWith('.flac'));assert.equal(flac.title,'Wind');
+ const spawn=t.mock.method(require('node:child_process').ChildProcess.prototype,'spawn');
+ const {statSync}=fs;
+ const oversized=t.mock.method(fs,'statSync',(f,...args)=>String(f).endsWith('.mp3')?{size:268435456}:statSync(f,...args));
+ const rejected=await call('library/audio/'+flac.id);oversized.mock.restore();
+ assert.equal(rejected.status,422);assert.deepEqual(fs.readdirSync(path.join(dataDir,'local-media')),[]);
+ const ffmpeg=spawn.mock.calls.find(c=>c.arguments[0].file==='ffmpeg');
+ assert.ok(ffmpeg);const args=ffmpeg.arguments[0].args;
+ assert.equal(args[args.indexOf('-fs')+1],String(257*1024*1024));
  const req=()=>call('library/audio/'+flac.id,{headers:{range:'bytes=0-2'}});const [a,b]=await Promise.all([req(),req()]);assert.equal(a.status,206);assert.equal(b.headers.get('content-type'),'audio/mpeg');assert.equal(await a.text(),'ID3');assert.equal(fs.readdirSync(path.join(dataDir,'local-media')).length,1);
 });

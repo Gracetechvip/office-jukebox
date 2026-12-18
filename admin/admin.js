@@ -74,7 +74,7 @@ async function update(quiet=false){
  if(token!==requestNo||!me)return;
  const signature=JSON.stringify([page,filter,offset,query,dlTab,dlStatus,r,snapshot]);
  if(!quiet||signature!==$('main')._last){
-   if(quiet&&($('main').contains(document.activeElement)||!$('overlay').hidden||busy||(page==='downloads'&&dlTab==='settings')))return;
+   if(quiet&&($('main').contains(document.activeElement)||!$('overlay').hidden||busy||(page==='downloads'&&(dlTab==='settings'||document.querySelector('[data-job-id]:checked')))))return;
    if(page==='users')users=r.users;else if(page==='library')library=r;else if(page==='downloads')archive=r;else if(page!=='profile')data=r;
    if(snapshot)archive=snapshot;
    $('main')._last=signature;render();
@@ -85,6 +85,13 @@ function render(){
  if(page==='branding')return brandPage();
  const views={overview,queue:queuePage,history:historyPage,playlist,settings,library:libPage,users:userPage,profile,downloads:downloadsPage};
  $('main').innerHTML=`<div class="between titlebar"><h1>${sections[page][0]}</h1>${page==='users'?button(icon('plus',18)+'新增管理员','newUser',true,'id="newUser"'):page==='profile'?'':button(icon('refresh',16)+'刷新','refresh')}</div>`+views[page]();
+ if(page==='settings'&&data.office)$('settingsForm').insertAdjacentHTML('afterend',officeForm());
+}
+function officeForm(){
+ const limits=[['intervalSec','每台设备点歌间隔（秒）',3600],['maxPending','每台设备最多待播（首）',100],['cooldownMin','全员同曲冷却（分钟）',1440]];
+ return `<form class="surface" id="officeForm"><h2>办公室点歌规则</h2><p class="copy">只限制点歌台，后台操作不受影响。每项填 0 表示不限。</p>`+
+ limits.map(([key,label,max])=>field(key,label,data.office[key],`type="number" min="0" max="${max}" step="1" required inputmode="numeric"`)).join('')+
+ '<small>同一浏览器视为一台设备。待播包含等待重试，不含当前播放。同曲按音源和歌曲编号识别。</small>'+submit('保存点歌规则')+'</form>';
 }
 function brandPage(){
  const config=data;
@@ -192,20 +199,28 @@ function downloadsPage(){
 }
 function archiveSettings(){
  const s=archive.settings;
+ const hosts=archive.allowedHosts||[];
+ const hostButtons=hosts.map((host,i)=>`<div class="between wrap hostCheck"><span>${esc(host)}</span>${button('检测连接','dlCheckHost:'+i,false,`aria-label="检测 ${esc(host)} 的连接"`)}</div>`).join('');
  const num=(k,n,min,max)=>field(k,n,s[k],`type="number" min="${min}" max="${max}" step="1" required inputmode="numeric"`);
  const toggle=(k,text)=>`<label class="brand-option"><input name="${k}" type="checkbox" ${s[k]?'checked':''}>${text}</label>`;
  return `<form id="archiveForm" class="stacked"><div class="split"><div class="stacked">`+
- panel('<h2>保存位置与空间</h2><p class="copy">挂载根目录：'+esc(archive.root)+'</p>'+field('folder','相对子目录 · 留空使用根目录',s.folder,'placeholder="例如：办公室音乐"')+`<div class="dlFields">${num('quotaGB','归档上限（GB）',1,1000)}${num('reserveGB','磁盘预留（GB）',0,1000)}</div>`+toggle('preferLocal','优先播放已关联的本地版本'))+
+ panel('<h2>保存位置与空间</h2>'+info('飞牛目录',archive.hostDir||'未提供宿主路径，请核对挂载')+info('服务内目录',archive.root)+'<small>飞牛目录由部署时的 ARCHIVE_DIR 决定。这里仅填写子目录，不要填完整路径。</small>'+field('folder','归档子目录 · 留空使用根目录',s.folder,'placeholder="例如：办公室音乐"')+button('检测已保存目录的读写权限','dlCheckStorage')+'<p class="checkResult" role="status" id="storageResult"></p>'+`<div class="dlFields">${num('quotaGB','归档上限（GB）',1,1000)}${num('reserveGB','磁盘预留（GB）',0,1000)}</div>`+toggle('preferLocal','优先播放已关联的本地版本'))+
  panel('<h2>下载限制</h2><div class="dlFields">'+num('concurrency','并行任务（1–3）',1,3)+num('retries','重试次数（0–5）',0,5)+num('speedMB','限速（MB/s）',1,100)+'</div>')+
  '</div><div class="stacked">'+panel('<h2>自动归档策略</h2>'+toggle('auto','启用自动申请')+toggle('onPlaylist','加入自动歌单时申请')+num('seconds','累计播放秒数 · 0 关闭',0,3600)+num('plays','播放次数 · 0 关闭',0,1000)+'<p>触发策略后先进入待审核。仅已配置授权来源的歌曲可自动创建下载任务。</p>')+
- panel('<h2>来源白名单</h2><p class="copy">'+esc((archive.allowedHosts||[]).join('、')||'尚未配置')+'</p><p class="copy">在服务端 ARCHIVE_HOSTS 中配置可信域名。只允许有权永久保存的 HTTPS 音频文件，不使用在线播放链接。</p>')+
+  panel('<h2>来源白名单</h2>'+info('当前来源',archive.hostsOverride?'后台设置':'部署配置 ARCHIVE_HOSTS')+
+    field('hosts','授权音频域名',hosts.join(','),'autocomplete="off" spellcheck="false" placeholder="music.example.com" aria-describedby="hostHelp hostResult"')+
+    '<small id="hostHelp">只填域名，多个用英文逗号隔开。清空并保存可关闭下载。保存后才能检测，连接成功不代表有保存授权。</small>'+
+    (archive.hostsOverride?button('恢复部署白名单','dlResetHosts'):'')+hostButtons+'<p class="checkResult" role="status" id="hostResult"></p>')+
  '</div></div>'+submit('保存归档设置')+'</form>';
 }
 async function saveArchive(f){
- const settings={folder:f.folder.trim()};
+  const settings={folder:f.folder.trim()};
+  if(f.hosts.trim()!==archive.allowedHosts.join(','))settings.hosts=f.hosts.trim();
  for(const key of ['auto','onPlaylist','preferLocal'])settings[key]=f[key]==='on';
  for(const key of ['quotaGB','reserveGB','concurrency','retries','speedMB','seconds','plays'])settings[key]=Number(f[key]);
- await archiveAction('settings',{settings});await update();notify('归档设置已更新');
+  try{await archiveAction('settings',{settings});}
+  catch(e){if('hosts' in settings&&/域名|白名单/.test(e.message)){$('hostResult').textContent=e.message;$('hosts').focus();}throw e;}
+  await update();notify('归档设置已更新');
 }
 function archiveList(){
  const name=dlTab==='tasks'?'jobs':dlTab,entries=archive[name]||[];
@@ -213,8 +228,10 @@ function archiveList(){
  const search=`<form class="row search dlSearch" id="archiveSearch"><input type="search" class="input" name="term" value="${esc(dlQuery)}" aria-label="搜索歌曲" placeholder="搜索歌名、歌手">${states?`<select name="status" aria-label="按状态筛选"><option value="all">全部状态</option>${Object.keys(states).map(k=>`<option value="${k}" ${k===dlStatus?'selected':''}>${states[k]}</option>`).join('')}</select>`:'<input type="hidden" name="status" value="all">'}<button class="btn action" type="submit">筛选</button></form>`;
  const list=entries.map((entry,i)=>({entry,i})).filter(({entry:x})=>(dlStatus==='all'||x.status===dlStatus)&&[x.song.title,x.song.artist,x.path,x.host,x.local&&x.local.filename].join(' ').toLowerCase().includes(dlQuery.toLowerCase()));
  const help={jobs:'审核通过后创建任务，正在传输的进度会自动更新。',requests:'先核对版本，已有文件可直接关联本地曲目，不必重复下载。',popular:'按累计播放次数排序。可提交保存申请、绑定本地版本或预先配置授权来源。',links:'解除关联不会删除本地音乐文件。',sources:'预授权仅适用于指定歌曲。删除来源后，新申请需重新审核。'};
- return panel(`<div class="between wrap"><h2>${dlLabels[dlTab]} · ${list.length}</h2>${name==='popular'?link('播放记录','history'):''}</div><p class="copy">${help[name]}</p>${search}`+
- (paged(list,({entry:x,i})=>archiveRow(name,x,i))||tip(dlQuery||dlStatus!=='all'?'没有匹配项目，请调整筛选条件。':({jobs:'暂无任务，可从申请审核中批准下载。',requests:'暂无申请，可以从热门排行或播放记录添加。',popular:'暂无播放统计。',links:'尚未关联本地曲目。',sources:'尚未配置授权来源，可在热门排行中添加。'})[name])));
+  const rows=paged(list,({entry:x,i})=>archiveRow(name,x,i));
+  const bulk=name==='jobs'&&rows.includes('data-job-id=')?`<div class="toolrow batch"><label class="brand-option"><input type="checkbox" class="checkbox" id="selectJobs">选择本页</label>${button('重试所选','dlBatch:retry')}${button('取消所选','dlBatch:cancel')}</div>`:'';
+  return panel(`<div class="between wrap"><h2>${dlLabels[dlTab]} · ${list.length}</h2>${name==='popular'?link('播放记录','history'):''}</div><p class="copy">${help[name]}</p>${search}${bulk}`+
+  (rows||tip(dlQuery||dlStatus!=='all'?'没有匹配项目，请调整筛选条件。':({jobs:'暂无任务，可从申请审核中批准下载。',requests:'暂无申请，可以从热门排行或播放记录添加。',popular:'暂无播放统计。',links:'尚未关联本地曲目。',sources:'尚未配置授权来源，可在热门排行中添加。'})[name])));
 }
 function archiveRow(name,x,i){
  const t=x.song,k=name+':'+i,linked=(archive.links||[]).some(v=>matchSong(v,t));
@@ -222,8 +239,10 @@ function archiveRow(name,x,i){
  if(name==='jobs'){
   const commands={queued:['priority','pause','cancel'],running:['pause','cancel'],paused:['resume','cancel'],failed:['retry'],done:[],cancelled:['retry']};
   const pct=x.total?Math.min(100,Math.round(x.bytes*100/x.total)):null;
-  const label=(jobStates[x.status]||'未知')+' · '+decimalBytes(x.bytes)+(pct===null?'':` / ${decimalBytes(x.total)} · ${pct}%`);
-  return `<div class="dlJob">${row(t,(commands[x.status]||[]).map(c=>button(commandLabels[c],`dlControl:${c}:${i}`)).join(''),label)}${x.status==='running'?`<progress class="dlProgress" max="100" aria-label="下载进度" ${pct===null?'':`value="${pct}"`}></progress>`:''}${x.error?`<p class="error">${esc(x.error)}</p>`:''}${x.path?`<small>${esc(x.path)}</small>`:''}</div>`;
+  const speed=x.status==='running'&&x.speedBps>0?' · '+decimalBytes(x.speedBps)+'/s'+(Number.isFinite(x.etaSec)?' · 预计剩余 '+clock(Math.ceil(x.etaSec)):''):'';
+  const label=(jobStates[x.status]||'未知')+' · '+decimalBytes(x.bytes)+(pct===null?'':` / ${decimalBytes(x.total)} · ${pct}%`)+speed;
+  const pick=x.status==='done'?'':`<label class="brand-option"><input type="checkbox" class="checkbox" data-job-id="${esc(x.id)}" aria-label="选择任务 ${esc(t.title)}">选择</label>`;
+  return `<div class="dlJob">${row(t,pick+(commands[x.status]||[]).map(c=>button(commandLabels[c],`dlControl:${c}:${i}`)).join(''),label)}${x.status==='running'?`<progress class="dlProgress" max="100" aria-label="下载进度" ${pct===null?'':`value="${pct}"`}></progress>`:''}${x.error?`<p class="error">${esc(x.error)}</p>`:''}${x.path?`<small>${esc(x.path)}</small>`:''}</div>`;
  }
  if(name==='requests'){
   const reason=x.reason==='manual'?'手动申请':x.reason==='history'?'播放记录':x.reason.startsWith('本次实播')||x.reason.startsWith('累计 ')?'自动策略：'+x.reason:x.reason||'手动申请';
@@ -256,7 +275,7 @@ function bindLocal(song){
 function authorize(song,approve){
  const hosts=archive.allowedHosts||[];
  const optional=song.source==='netease';
- if(!hosts.length)return modal('尚未配置来源白名单','<p>请在服务端设置 ARCHIVE_HOSTS 后再申请下载。已有本地文件可改用「关联本地」。</p>');
+  if(!hosts.length)return modal('尚未配置来源白名单','<p>请先到「归档设置」填写授权音频域名并保存。已有文件可改用「关联本地」。</p>'+button('前往归档设置','dlSetup'));
  const body=`<p>${esc(song.title)} · ${esc(song.artist)}</p><p class="copy">允许的域名：${esc(hosts.join('、'))}</p>`+
  field('url','已授权的 HTTPS 音频文件地址'+(optional?'（可选）':''),'',`type="url" autocomplete="off" autocapitalize="none" spellcheck="false" ${optional?'':'required'} placeholder="https://…"`)+
  (optional?'<small>留空时使用网易云下载接口，仍须有长期保存授权且下载 CDN 在白名单内，不接受试听片段。</small>':'')+
@@ -271,6 +290,28 @@ function authorize(song,approve){
  });
 }
 async function downloadCommand(op,key,num){
+ if(op==='dlBatch'){
+   const selected=new Set(Array.from(document.querySelectorAll('[data-job-id]:checked'),el=>el.dataset.jobId));
+   const retry=key==='retry',states=retry?['failed','cancelled']:['queued','running','paused'];
+   const jobs=archive.jobs.filter(j=>selected.has(String(j.id))&&states.includes(j.status));
+   if(!jobs.length)return notify(retry?'请先选择失败或已取消的任务':'请先选择排队中、下载中或已暂停的任务');
+   const label=retry?'重试':'取消';
+   return modal(`确认${label} ${jobs.length} 项任务？`,`<p>已选 ${selected.size} 项，将跳过 ${selected.size-jobs.length} 项状态不符的任务。不会删除已有音乐。</p><ul>${jobs.map(j=>`<li>${esc(j.song.title)}</li>`).join('')}</ul>`,'确认'+label,async()=>{
+     let failed=0;
+     for(const job of jobs){try{await archiveAction('control',{id:job.id,command:key});}catch{failed++;}}
+     return `已${label} ${jobs.length-failed} 项，失败 ${failed} 项`;
+   });
+ }
+ if(op==='dlSetup'){close();await downloadCommand('dlTab','settings');$('hosts').focus();return;}
+ if(op==='dlResetHosts')return modal('恢复部署白名单？','<p>将改用服务启动时的 ARCHIVE_HOSTS。未保存的表单修改会丢失。</p>','恢复',()=>archiveAction('settings',{settings:{hosts:null}}));
+ if(op==='dlCheckHost'||op==='dlCheckStorage'){
+   const testHost=op==='dlCheckHost',host=testHost?archive.allowedHosts[key]:undefined;
+   const result=$(testHost?'hostResult':'storageResult');
+   result.textContent='正在检测…';
+   try{const r=await archiveAction(testHost?'checkHost':'checkStorage',{host});result.textContent=(host?host+'：':'')+r.message;}
+   catch(e){result.textContent=(host?host+'：':'')+e.message;}
+   return;
+ }
  if(op==='dlTab'){
   if(!Object.prototype.hasOwnProperty.call(dlLabels,key))return;
   if(page!=='downloads')return navigate('downloads').then(()=>{dlTab=key;render()});
@@ -381,11 +422,19 @@ document.addEventListener('submit',e=>{
    }
    if(form.id==='search'){query=values.query.trim();offset=0;return update()}
    if(form.id==='profileForm'){await api('auth/password',{oldPassword:values.oldPassword,password:values.password});form.reset()}
-   else if(form.id==='settingsForm')await action('configure',{enabled:values.enabled==='1',immediate:values.immediate==='1'});
-   else if(form.id==='modalForm'&&submitModal){await submitModal(values);close()}
+    else if(form.id==='officeForm')await action('office',{settings:{intervalSec:Number(values.intervalSec),maxPending:Number(values.maxPending),cooldownMin:Number(values.cooldownMin)}});
+    else if(form.id==='settingsForm')await action('configure',{enabled:values.enabled==='1',immediate:values.immediate==='1'});
+    else if(form.id==='modalForm'&&submitModal){const result=await submitModal(values);close();if(typeof result==='string'){notify(result);return update()}}
    else return;
    notify('修改已保存');await update();
  },form);
+});
+document.addEventListener('change',e=>{
+ if(e.target.id==='selectJobs')document.querySelectorAll('[data-job-id]').forEach(el=>el.checked=e.target.checked);
+ if(e.target.hasAttribute('data-job-id')){
+   const all=$('selectJobs'),picked=document.querySelectorAll('[data-job-id]:checked').length;
+   all.checked=picked===document.querySelectorAll('[data-job-id]').length;all.indeterminate=picked>0&&!all.checked;
+ }
 });
 document.addEventListener('click',e=>{
  const a=e.target.closest('a[href^="/admin/"]');

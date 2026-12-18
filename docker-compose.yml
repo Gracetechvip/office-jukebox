@@ -19,6 +19,9 @@ services:
       context: .
       dockerfile: Dockerfile.qq
     container_name: qq-api
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     restart: unless-stopped
     ports:
       - "127.0.0.1:3301:3301"
@@ -35,6 +38,9 @@ services:
   jukebox:
     build: .
     container_name: jukebox
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     restart: unless-stopped
     ports:
       - "${PORT:-3303}:${PORT:-3303}"
@@ -43,7 +49,8 @@ services:
       - qq
     environment:
       PORT: "${PORT:-3303}"            # 容器内也监听此端口
-      MUSIC_SOURCES: "${MUSIC_SOURCES:-netease,qq}" # 只用本地可设为空
+      MUSIC_SOURCES: "${MUSIC_SOURCES-netease,qq}" # 只用本地可设为空
+      AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-false}"
       NETEASE_URL: "http://netease:3300"
       NETEASE_LEVEL: "${NETEASE_LEVEL:-exhigh}" # 老机型建议 standard/higher
       QQ_URL: "http://qq:3301"
@@ -51,6 +58,7 @@ services:
       CACHE_MAX_MB: "${CACHE_MAX_MB:-2048}" # 完整音频缓存上限，0 关闭
       PREFETCH_COUNT: "${PREFETCH_COUNT:-2}" # 除当前歌曲以外提前缓存的首数（0–5）
       ARCHIVE_ROOT: "/downloads"       # 独立可写归档挂载，数据库限额与目录在此根内调整
+      ARCHIVE_HOST_DIR: "${ARCHIVE_DIR:-./archive}" # 仅供超级管理员核对挂载来源
       ARCHIVE_HOSTS: "${ARCHIVE_HOSTS:-}" # 逗号分隔的授权长期音频下载域名；空值不发起下载
       TZ: "Asia/Shanghai"
     volumes:

@@ -17,6 +17,16 @@ function parts(folder){
   if(typeof folder!=='string'||folder.length>360||folder.split('/').some(p=>!p||clean(p,'')!==p))fail('归档子目录无效');
   return folder.split('/');
 }
+function safeDir(root,segments){
+  if(root===path.parse(root).root||fs.realpathSync(root)!==root||!fs.statSync(root).isDirectory())fail('归档目录不可用',503);
+  let dir=root;
+  for(const seg of segments){
+    dir=path.join(dir,seg);
+    try{fs.mkdirSync(dir);}catch(e){if(e.code!=='EEXIST')throw e;}
+    if(!fs.lstatSync(dir).isDirectory()||fs.realpathSync(dir)!==dir)fail('归档目录不能包含链接');
+  }
+  return dir;
+}
 function typeOf(buf){
   const tag=buf.toString('latin1',0,4);
   if(tag==='fLaC')return 'flac';
@@ -63,15 +73,6 @@ module.exports=function archiveWorker({db,root,settings,resolve,onComplete=async
     return {available,usedBytes,freeBytes};
   }
   function usage(){return Date.now()-last>15000?refresh():{available,usedBytes,freeBytes};}
-  function safeDir(segments){
-    let dir=root;
-    for(const seg of segments){
-      dir=path.join(dir,seg);
-      try{fs.mkdirSync(dir);}catch(e){if(e.code!=='EEXIST')throw e;}
-      if(!fs.lstatSync(dir).isDirectory()||fs.realpathSync(dir)!==dir)fail('归档目录不能包含链接');
-    }
-    return dir;
-  }
   function valid(row){
     if(!row?.path)return false;
     try{
@@ -80,7 +81,17 @@ module.exports=function archiveWorker({db,root,settings,resolve,onComplete=async
     }catch{return false;}
   }
   function lookup(source,id){const row=bySong.get(source,String(id));return row?.status==='done'&&valid(row)?row.path:null;}
-  function view(r){const {id,song,status,bytes,total,error,path}=r;return {id,song:JSON.parse(song),status,bytes,total,error,path};}
+  function view(r){
+    const {id,song,status,bytes,total,error,path}=r,task=status==='running'&&active.get(id);
+    const speedBps=task?.started!=null?Math.round(bytes*1000/Math.max(1,performance.now()-task.started)):0;
+    const etaSec=speedBps&&total>0?Math.ceil(Math.max(0,total-bytes)/speedBps):null;
+    return {id,song:JSON.parse(song),status,bytes,total,error,path,speedBps,etaSec};
+  }
+  function restrictHosts(allowed){
+    for(const [id,task] of active){
+      if(task.host&&!allowed.includes(task.host)&&!task.committing&&!task.controller.signal.aborted)control(id,'cancel');
+    }
+  }
   function jobs(){return sql('SELECT * FROM archive_tasks ORDER BY rank DESC,id DESC').all().map(view);}
   function enqueue(song){
     if(!song?.source||!String(song.id??''))fail('无效歌曲');
@@ -142,14 +153,15 @@ module.exports=function archiveWorker({db,root,settings,resolve,onComplete=async
       if(!valid(row)){
         if(!refresh().available)fail('归档目录不可用，请检查挂载和权限',503);
         const artist=clean(song.artist,'未知歌手'),album=clean(song.album,'未知专辑');
-        const dir=safeDir([...parts(settings().folder),artist,album]);check(1);
-        const res=await resolve(song,signal);body=res?.body;signal.throwIfAborted();
+        const dir=safeDir(root,[...parts(settings().folder),artist,album]);check(1);
+        const res=await resolve(song,signal,host=>{task.host=host;});body=res?.body;signal.throwIfAborted();
         if(res?.status!==200||!body||res.headers.has('content-range')||/no-store/i.test(res.headers.get('cache-control')))fail('音源未提供可保存的完整文件');
         const total=Number(res.headers.get('content-length')||0);
         if(!Number.isSafeInteger(total)||total<0)fail('无效文件大小');check(total);
         tmp=`.jukebox-${randomUUID()}.part`;const file=path.join(root,tmp);
         sql("UPDATE archive_tasks SET tmp=?,bytes=0,total=?,hash='',path='' WHERE id=?").run(tmp,total,row.id);
         fd=fs.openSync(file,'wx',0o600);
+        task.started=performance.now();
         let bytes=0,head=Buffer.alloc(0),updated=0;const hash=createHash('sha256');
         for await(const data of Readable.fromWeb(body,{signal})){
           for(let i=0;i<data.length;i+=65536){
@@ -163,7 +175,7 @@ module.exports=function archiveWorker({db,root,settings,resolve,onComplete=async
             if(Date.now()-updated>300){sql('UPDATE archive_tasks SET bytes=? WHERE id=?').run(bytes,row.id);updated=Date.now();}
           }
         }
-        fs.closeSync(fd);fd=null;
+        task.started=null;fs.closeSync(fd);fd=null;
         if(bytes<16||total&&bytes!==total)fail('音频文件不完整');
         const ext=typeOf(head);await validate(file,ext,signal);signal.throwIfAborted();
         if(!refresh().available)fail('归档目录不可用',503);
@@ -204,5 +216,23 @@ module.exports=function archiveWorker({db,root,settings,resolve,onComplete=async
       sql("UPDATE archive_tasks SET status='queued' WHERE status='running'").run();}
     return Promise.allSettled([...active.values()].map(t=>t.done));
   }
-  wake();return {enqueue,control,jobs,lookup,usage,refresh,close};
+  wake();return {enqueue,control,jobs,lookup,usage,refresh,close,restrictHosts};
+};
+module.exports.checkStorage=function(root,folder){
+  const dir=safeDir(root,parts(folder));
+  fs.accessSync(root,fs.constants.R_OK|fs.constants.W_OK);
+  fs.accessSync(dir,fs.constants.R_OK|fs.constants.W_OK);
+  const file=path.join(dir,`.jukebox-check-${randomUUID()}.tmp`);
+  const expected=Buffer.from(randomUUID()),actual=Buffer.alloc(expected.length);
+  const fd=fs.openSync(file,'wx+',0o600);
+  try{
+    fs.writeFileSync(fd,expected);fs.fsyncSync(fd);
+    if(fs.readSync(fd,actual,0,actual.length,0)!==expected.length||!actual.equals(expected))fail('归档目录读写校验失败',503);
+  }finally{
+    try{
+      const opened=fs.fstatSync(fd,{bigint:true}),current=fs.lstatSync(file,{bigint:true});
+      if(!current.isFile()||current.dev!==opened.dev||current.ino!==opened.ino||fs.realpathSync(file)!==file)fail('归档检测文件已改变',503);
+      fs.unlinkSync(file);
+    }finally{fs.closeSync(fd);}
+  }
 };

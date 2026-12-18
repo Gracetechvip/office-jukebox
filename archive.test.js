@@ -132,6 +132,13 @@ test('authorized download imports FFmpeg WAV, is idempotent and playback falls b
   fs.renameSync(path.join(s.root,job.path),path.join(s.root,job.path+'.missing'));
   assert.equal(library.available(linked.id),false);
   assert.equal(reopened.linkFor(song)?.id,linked.id);
+  reopened.setExisting();
+  assert.equal(reopened.snapshot().jobs.length,1);
+  assert.equal(reopened.request(song),'pending');
+  assert.equal(reopened.snapshot().requests[0].status,'pending');
+  await approve(reopened,song);
+  await waitLinked(reopened,song);
+  assert.ok(library.available(reopened.linkFor(song).id));
 });
 
 test('pre-authorization policy auto-enqueues only when enabled and source is authorized; manual approval stays explicit',async t=>{
@@ -161,6 +168,52 @@ test('pre-authorization policy auto-enqueues only when enabled and source is aut
   assert.equal(s.api.request(rejected,'admin',{manual:true}),'rejected');
 });
 
+test('exact host override persists, disables and resets without granting stale queued sources',async t=>{
+  const s=await makeSetup(t,{makeWav:false,hosts:'music.example.test,127.0.0.1,*.test'}),{api}=s;
+  assert.equal(api.snapshot().hostsOverride,false);assert.deepEqual(api.snapshot().allowedHosts,['music.example.test']);
+  for(const hosts of ['*.example.test','127.0.0.1','127.1','[::1]','a.test:443','u@a.test','https://a.test','a..test','-x.test','x-.test','a.test,',[],false]){
+    assert.equal((await act(api,{action:'settings',settings:{hosts}})).status,400);
+  }
+  for(const url of ['https://music.example.test:443/x','https://@music.example.test/x','https://sub.music.example.test/x']){
+    assert.equal((await act(api,{action:'source',song:track(1),confirmed:true,url})).status,400);
+  }
+  await approve(api,track(1));api.settings({hosts:' A.test, b.test,a.test'});
+  assert.equal(api.authorized(track(1)),false);
+  await until(()=>api.snapshot().jobs[0].status==='failed');assert.equal(s.calls,0);
+  await api.close();const reopened=archive({db:s.db,root:s.root,hosts:'new.test',library:s.library});
+  assert.equal(reopened.snapshot().hostsOverride,true);assert.deepEqual(reopened.snapshot().allowedHosts,['a.test','b.test']);
+  reopened.settings({hosts:''});assert.deepEqual(reopened.snapshot().allowedHosts,[]);assert.equal(reopened.snapshot().hostsOverride,true);
+  reopened.settings({hosts:null});assert.deepEqual(reopened.snapshot().allowedHosts,['new.test']);assert.equal(reopened.snapshot().hostsOverride,false);
+});
+
+test('host check rejects mixed DNS, pins public IP and closes TLS without HTTP',async t=>{
+  const {api}=await makeSetup(t,{makeWav:false});const host='music.example.test';
+  let list=[{address:'8.8.8.8'},{address:'127.0.0.1'}],opts,closed=false;
+  const lookup=t.mock.method(require('node:dns').promises,'lookup',async()=>list);
+  t.mock.method(require('node:tls'),'connect',options=>{
+    opts=options;const socket=new (require('node:events').EventEmitter)();socket.authorized=true;
+    socket.destroy=()=>{closed=true;};queueMicrotask(()=>socket.emit('secureConnect'));return socket;
+  });
+  const check=host=>act(api,{action:'checkHost',host});
+  assert.equal((await check('other.test')).status,400);assert.equal(lookup.mock.callCount(),0);
+  assert.equal((await check(host)).status,403);assert.equal(opts,undefined);
+  list=list.slice(0,1);assert.equal((await check(host)).ok,true);assert.equal(closed,true);
+  assert.deepEqual(opts,{host:'8.8.8.8',port:443,servername:host,rejectUnauthorized:true});
+  t.mock.timers.enable({apis:['setTimeout']});list=new Promise(()=>{});
+  const pending=check(host);t.mock.timers.tick(8001);assert.equal((await pending).status,504);
+});
+
+test('storage check only probes configured safe directory and cleans up on error',async t=>{
+  const {api,root,music}=await makeSetup(t,{makeWav:false});api.settings({folder:'子目录'});
+  const check=()=>act(api,{action:'checkStorage',folder:'../music'});
+  assert.equal((await check()).ok,true);const dir=path.join(root,'子目录');assert.deepEqual(fs.readdirSync(dir),[]);
+  fs.writeFileSync(path.join(dir,'untouched'),'data');
+  const sync=t.mock.method(fs,'fsyncSync',()=>{throw Error('disk full');});
+  assert.equal((await check()).status,503);sync.mock.restore();assert.deepEqual(fs.readdirSync(dir),['untouched']);
+  fs.symlinkSync(music,path.join(root,'link'),process.platform==='win32'?'junction':'dir');api.settings({folder:'link'});
+  assert.equal((await check()).ok,false);assert.deepEqual(fs.readdirSync(music),[]);
+});
+
 test('public IPv6 addresses are accepted while private ranges are rejected',()=>{
   assert.equal(archive.publicAddress('8.8.8.8'),true);
   assert.equal(archive.publicAddress('2001:4860:4860::8888'),true);
@@ -181,4 +234,19 @@ test('popular ranking keeps song metadata for the admin page',async t=>{
   assert.equal(top.song.title,'晴天');
   assert.equal(top.song.artist,'周杰伦');
   assert.equal(top.song.duration,269);
+});
+
+test('normal length tracks count once after one second and only request at threshold',async t=>{
+  const {api}=await makeSetup(t,{makeWav:false});
+  const head={...track('long',{duration:240}),uid:'first'};
+  api.setScheduler(()=>head,archive.song);
+  api.settings({auto:true,onPlaylist:true,seconds:60,plays:0});
+  assert.equal((await api.started(head.uid,{position:0.2})).plays,0);
+  assert.equal((await api.started(head.uid,{position:4})).plays,1);
+  assert.equal((await api.started(head.uid,{position:30})).plays,1);
+  assert.equal(api.snapshot().requests.length,0);
+  await api.started(head.uid,{position:60});
+  assert.equal(api.snapshot().requests[0].status,'pending');
+  head.uid='second';
+  assert.equal((await api.started(head.uid,{position:4})).plays,2);
 });

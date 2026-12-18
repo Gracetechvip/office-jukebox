@@ -30,7 +30,7 @@ const NETEASE_LEVEL = process.env.NETEASE_LEVEL || 'exhigh';
 const QQ_URL = (process.env.QQ_URL || 'http://qq:3301').replace(/\/+$/, '');
 const QQ_TYPE = process.env.QQ_TYPE || 'M500';
 
-const SOURCES = (process.env.MUSIC_SOURCES || 'netease')
+const SOURCES = (process.env.MUSIC_SOURCES ?? 'netease')
   .split(',').map((s) => s.trim().toLowerCase()).filter(s=>['qq','netease'].includes(s));
 SOURCES.push('local');
 
@@ -212,6 +212,7 @@ const scheduler=require('./scheduler')({db,legacyFile:QUEUE_FILE,onChange:change
   available:t=>{try{const local=t.source==='local'?null:archive.linkFor(t);return (local?library.available(local.id):t.source==='local'&&library.available(t.id))||(t.source!=='local'&&cache.has(t));}catch{return t.source==='local'&&library.available(t.id)}}});
 const cache = require('./audio-cache')(path.join(DATA_DIR,'cache'),{netease:NETEASE_LEVEL,qq:QQ_TYPE},
   t => engine(t.source)?.stream(t.id), () => scheduler.queue,()=>scheduler.settings.enabled?scheduler.bag:[]);
+const office=require('./office')({db,scheduler});
 scheduler.retry();
 const retryTimer=setInterval(()=>{try{scheduler.retry();}catch(e){console.error('调度重试失败',e.code);}},5000).unref();
 function songInput(b){
@@ -231,13 +232,8 @@ function validCover(s){
 async function adminAction(req,res){
   const b=await readBody(req),user=auth.user(req);
   if(!user)return json(res,401,{error:'请重新登录'});
-  if(b.action==='archive'){
-    if(user.role!=='owner')return json(res,403,{error:'归档管理仅超级管理员可用'});
-    try{const r=await archive.adminAction(b);return r.ok?json(res,200,r):json(res,r.status||400,{error:r.error||'归档操作失败'});}
-    catch(e){return json(res,e.status||400,{error:e.publicMessage||'归档操作失败'});}
-  }
   const a=b.action;
-  if(['configure','revoke'].includes(a)&&user.role!=='owner')return json(res,403,{error:'需要超级管理员权限'});
+  if(['configure','revoke','office'].includes(a)&&user.role!=='owner')return json(res,403,{error:'需要超级管理员权限'});
   switch(a){
     case 'pair':
       pair={code:String(crypto.randomInt(100000,1000000)),until:Date.now()+300000,attempts:0};
@@ -248,10 +244,12 @@ async function adminAction(req,res){
       if(!leaderAlive())return json(res,409,{error:'主播放端未连接'});
       command=a;break;
     case 'configure':scheduler.configure(b);break;
+    case 'office':
+      office.configure(b.settings);break;
     case 'save':case 'add':{
       const song=songInput(b.song);if(!song)return json(res,400,{error:'歌曲不存在或已移除'});
-      scheduler[a](song);
-      if(a==='save')archive.playlist(null,song);
+      const changed=scheduler[a](song);
+      if(a==='save'&&changed)archive.playlist(null,song);
       break;
     }
     case 'drop':scheduler.drop(b.song?.source,b.song?.id);break;
@@ -288,11 +286,20 @@ function serveStatic(res, fp) {
     res.end(fp.endsWith('.html')?branding.html(b.toString('utf8'),fp.includes(path.sep+'admin'+path.sep)?'/admin':'/'+path.basename(fp,'.html')):b);
   });
 }
-async function proxyMedia(req, res, target, isStream) {
-  const headers = { 'User-Agent': 'Mozilla/5.0' };
+const mediaFetch=require('./media-fetch');
+async function proxyMedia(req,res,target,isStream){
+  if(res.destroyed)return;
+  const controller=new AbortController();
+  const disconnect=()=>controller.abort();
+  res.once('close',disconnect);
+  try{await forwardMedia(req,res,target,isStream,controller.signal);}
+  finally{res.off('close',disconnect);controller.abort();}
+}
+async function forwardMedia(req, res, target, isStream, signal) {
+  const headers = { 'User-Agent': 'Mozilla/5.0', 'Accept-Encoding':'identity' };
   if (isStream && req.headers.range) headers.Range = req.headers.range;
   if (target.includes('music.163.com') || target.includes('126.net')) headers.Referer = 'https://music.163.com/';
-  const r = await fetch(target, { headers, redirect: 'follow', signal:AbortSignal.timeout(180000) });
+  const r = await mediaFetch(target, { headers, redirect: 'follow', signal, method:req.method==='HEAD'?'HEAD':'GET' });
   const out = {
     'Content-Type': r.headers.get('content-type') || (isStream ? 'audio/mpeg' : 'image/jpeg'),
     'Cache-Control': isStream ? 'no-store' : 'public, max-age=86400',
@@ -340,10 +347,17 @@ const server = http.createServer(async (req, res) => {
       if(!user)return json(res,401,{error:'请先登录后台'});
       if(p==='/api/admin/archive'){
         if(!owner)return json(res,403,{error:'归档管理仅超级管理员可用'});
-        if(req.method==='GET')return json(res,200,archive.snapshot());
+        if(req.method==='GET')return json(res,200,{...archive.snapshot(),hostDir:process.env.ARCHIVE_HOST_DIR||''});
+        if(req.method==='POST'){
+          const body=await readBody(req);
+          if(auth.user(req)?.role!=='owner')return json(res,403,{error:'归档管理仅超级管理员可用'});
+          const result=await archive.adminAction(body);
+          return json(res,result.ok?200:result.status||400,result);
+        }
         return json(res,405,{error:'不支持该请求方式'});
       }
-      if(p==='/api/admin/state')return json(res,200,{
+    if(p==='/api/admin/state')return json(res,200,{
+        office:owner?office.settings():undefined,
         queue:scheduler.queue,history:scheduler.history,playlist:scheduler.playlist,settings:scheduler.settings,
         deferred:scheduler.deferred,bag:scheduler.bag,cache:cache.status(),player:leaderSnapshot(),
         localTotal:db.prepare('SELECT COUNT(*) AS n FROM music_library').get().n});
@@ -457,8 +471,7 @@ const server = http.createServer(async (req, res) => {
       if (b.uid) leader.uid = String(b.uid);
       if(leader.playing){
         scheduler.started(b.uid);
-        const update=Promise.resolve().then(()=>archive.started(b.uid,{position:leader.position,duration:leader.duration})).catch(e=>console.error('[archive] listening update failed',e.code||e.name));
-        if(!archive.usage().available&&!process.env.ARCHIVE_ROOT)await update;
+        await archive.started(b.uid,{position:leader.position,duration:leader.duration}).catch(e=>console.error('[archive] listening update failed',e.code||e.name));
       }
       const pending=command;command=null;
       return json(res, 200, { ok: true, head: scheduler.queue[0] || null, leader: leaderSnapshot(),command:pending });
@@ -480,7 +493,7 @@ const server = http.createServer(async (req, res) => {
         return json(res,200,{ok:true,added});
       }
       if(scheduler.queue.length+scheduler.deferred.length>=1000)return json(res,429,{error:'队列已满'});
-      const item=scheduler.add(song);
+      const item=office.add(req,res,song);
       return json(res,200,{ok:true,item,position:scheduler.queue.findIndex(t=>t.uid===item.uid)});
     }
     if(p.startsWith('/api/queue/')&&req.method==='POST'){
@@ -540,6 +553,7 @@ code{background:#222;padding:4px 8px;border-radius:6px}</style>
     return json(res, 404, { error: 'not found' });
   } catch (e) {
     if (res.headersSent || res.destroyed) return res.destroy();
+    if(e.publicMessage&&Number.isInteger(e.status)&&e.status>=400&&e.status<=499)return json(res,e.status,{error:e.publicMessage});
     if(e instanceof SyntaxError||e instanceof TypeError&&e.code==='ERR_INVALID_URL')return json(res,400,{error:'请求格式错误'});
     console.error('[error]', e.stack||e.code||e.name);
     return json(res, 500, { error:'服务请求失败，请检查音源或服务器日志' });
@@ -547,6 +561,7 @@ code{background:#222;padding:4px 8px;border-radius:6px}</style>
 });
 
 archive.setScheduler(()=>scheduler.queue[0],songInput);
+if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_tasks'").get())archive.setExisting();
 server.once('close',async()=>{clearInterval(retryTimer);cache.close();try{await archive.close();}finally{db.close();}});
 module.exports = server;
 if (require.main === module) server.listen(PORT, '0.0.0.0', () => {

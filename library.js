@@ -148,10 +148,28 @@ module.exports=function library({db,json,readBody,root,dataDir,search,archiveRoo
     return all.all().map(song).filter(t=>{const haystack=[t.title,t.artist,t.album,t.filename].join(' ').toLowerCase();return words.every(w=>haystack.includes(w));});
   }
   async function scan(dir) {
-    const next=new Map();let unreadable=0,noProbe=false;
+    const next=new Map(),skipped=new Set();let unreadable=0,noProbe=false;
+    function skip(rel,err){
+      if(!['EACCES','EPERM','ENOENT','ESTALE','EIO'].includes(err.code))throw err;
+      skipped.add(rel);
+    }
+    function protectedPath(file){
+      if(skipped.has(file))return true;
+      for(let i=file.lastIndexOf('/');i>0;i=file.lastIndexOf('/',i-1)){
+        if(skipped.has(file.slice(0,i)))return true;
+      }
+      return false;
+    }
     async function walk(at) {
-      localFile(relative(base,at));
-      const entries=await fs.promises.readdir(at,{withFileTypes:true});
+      const directory=relative(base,at);
+      let entries;
+      try{
+        localFile(directory);
+        entries=await fs.promises.readdir(at,{withFileTypes:true});
+      }catch(err){
+        if(at===dir)throw err; // Never replace the index when the selected root fails.
+        return skip(directory,err);
+      }
       const sidecar=entries.find(e=>e.isFile()&&/^(cover|folder|front)\.(jpe?g|png)$/i.test(e.name));
       for(const e of entries) {
         if(e.isSymbolicLink()||e.name.startsWith('.'))continue;
@@ -160,7 +178,12 @@ module.exports=function library({db,json,readBody,root,dataDir,search,archiveRoo
         const ext=path.extname(e.name).toLowerCase();
         if(!e.isFile()||!formats[ext])continue;
         const rel=relative(base,file),id=hash(rel),old=lookup.get(id);
-        const st=await fs.promises.stat(localFile(rel));if(!st.size||!st.isFile())continue;
+        let st;
+        try{
+          st=await fs.promises.stat(localFile(rel));
+          if(!st.size||!st.isFile())continue;
+          await fs.promises.access(file,fs.constants.R_OK);
+        }catch(err){skip(rel,err);continue;}
         const side=sidecar?relative(base,path.join(at,sidecar.name)):'';
         const stamp=hash(`${st.size}:${st.mtimeMs}:${side}`);processed++;
         if(old?.stamp===stamp&&!JSON.parse(old.metadata).retryProbe){next.set(id,old);continue;}
@@ -175,18 +198,20 @@ module.exports=function library({db,json,readBody,root,dataDir,search,archiveRoo
     const scope=relative(base,dir);
     db.exec('BEGIN IMMEDIATE');
     try {
-      for(const {id,file} of all.all())if(!file.startsWith(ARCHIVE)&&!next.has(id))remove.run(id);
+      for(const {id,file} of all.all())if(!file.startsWith(ARCHIVE)&&!next.has(id)&&!protectedPath(file))remove.run(id);
       for(const [id,r] of next)put.run(id,r.file,r.stamp,r.metadata);
       db.prepare('INSERT OR REPLACE INTO music_library_scope VALUES(1,?)').run(scope);
       db.exec('COMMIT');folder=scope;matchIndex=null;
     } catch(e){db.exec('ROLLBACK');throw e;}
-    error=noProbe?'缺少 ffprobe，已按文件名入库':unreadable?`${unreadable} 首未解析出音频标签，已使用文件名`:'';
+    error=[skipped.size?`跳过 ${skipped.size} 个无法读取的目录或文件，已保留对应索引`:'',
+      noProbe?'缺少 ffprobe，已按文件名入库':unreadable?`${unreadable} 首未解析出音频标签，已使用文件名`:''].filter(Boolean).join('；');
   }
   const jobs=new Map();
   // Transcodes and embedded covers live in the data volume, never next to the music files.
   async function convert(file,row,picture) {
     const type=picture?'jpg':'mp3';
-    const name=hash(row.id+row.stamp)+'.'+type;
+    // Do not reuse MP3s made with the old -fs limit: FFmpeg can exit successfully on truncation.
+    const name=hash((picture?'':'mp3-v2:')+row.id+row.stamp)+'.'+type;
     const target=path.join(cache,name);
     if(jobs.has(name))return jobs.get(name);
     if(fs.existsSync(target)){const now=new Date();fs.utimesSync(target,now,now);return target;}
@@ -195,7 +220,10 @@ module.exports=function library({db,json,readBody,root,dataDir,search,archiveRoo
       await fs.promises.mkdir(cache,{recursive:true});
       const tmp=path.join(cache,randomUUID()+'.'+type);
       try {
-        const options=picture?['-map','0:v:0','-frames:v','1','-vf','scale=480:480:force_original_aspect_ratio=decrease','-f','image2','-update','1']:['-map','0:a:0','-vn','-map_metadata','-1','-c:a','libmp3lame','-b:a','192k','-ac','2','-ar','44100','-fs','268435456'];
+        const options=picture?['-map','0:v:0','-frames:v','1','-vf','scale=480:480:force_original_aspect_ratio=decrease','-f','image2','-update','1']:['-map','0:a:0','-vn','-map_metadata','-1','-c:a','libmp3lame','-b:a','192k','-ac','2','-ar','44100'];
+        // Keep the emergency disk cap above the acceptance limit so a capped
+        // output can never be mistaken for a complete, cacheable MP3.
+        if(!picture)options.push('-fs',String(257*1024*1024));
         await exec('ffmpeg',['-v','error','-nostdin',...input(file),...options,tmp],{timeout:picture?30000:180000,windowsHide:true});
         const size=fs.statSync(tmp).size;if(!size||size>=268435456)fail(422,'媒体文件为空或超过转码限制');
         await fs.promises.rename(tmp,target);

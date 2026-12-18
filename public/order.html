@@ -57,7 +57,12 @@
   var songs=[], queue=[], deferred=[], player={}, cached={}, pending={}, list=[], saved={}, saving={}, listRequest=0, listSignature='';
   var heart='<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 21 3.5 12.5C-2 6 6-.5 12 6.4 18-.5 26 6 20.5 12.5Z"/></svg>';
   var searchTimer, searchId=0, pollId=0, noticeTimer, composing=false, queueSignature='', queueOnline=true;
-  function api(path,opt){return fetch(path,opt).then(function(r){if(!r.ok) throw Error('HTTP '+r.status); return r.json();});}
+  function api(path,opt){return fetch(path,opt).then(function(r){
+    return r.json().then(function(data){
+      if(!r.ok){var err=Error('HTTP '+r.status);if(data && typeof data.error==='string')err.publicMessage=data.error;throw err;}
+      return data;
+    });
+  });}
   function key(s){return (s.source||'netease')+':'+s.id;}
   function cover(id){return id && /^(https?:\/\/|\/api\/library\/cover\/)/i.test(id) ? id : id ? '/api/cover/'+encodeURIComponent(id) : '/cover.jpg';}
   function fallback(e){var img=e.target;if(img.tagName==='IMG' && img.getAttribute('src')!=='/cover.jpg') img.src='/cover.jpg';}
@@ -195,7 +200,7 @@
       if(r.item && !queue.some(function(t){return t.uid===r.item.uid;})) queue.push(r.item);
       delete pending[k];markButtons();drawQueue();
       setNotice('已加入队列 · '+(r.position>0?'第 '+(r.position+1)+' 首':'位于队首'),true);loadQueue();
-    }).catch(function(){delete pending[k];markButtons();setNotice('点歌未确认，请检查队列后重试。',false);loadQueue();});
+    }).catch(function(err){delete pending[k];markButtons();setNotice(err.publicMessage||'点歌未确认，请检查队列后重试。',false);loadQueue();});
   }
   function search(immediate){
     var q=$('q').value.trim(), serial=++searchId, src=source;

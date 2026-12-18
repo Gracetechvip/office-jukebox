@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
+const mediaFetch = require('./media-fetch');
 
 module.exports = function createCache(dir, quality, resolve, getQueue, upcoming=()=>[]) {
   const limit = Math.max(0, Number(process.env.CACHE_MAX_MB ?? 2048)) * 1048576;
@@ -42,15 +43,13 @@ module.exports = function createCache(dir, quality, resolve, getQueue, upcoming=
     if (e && !fs.existsSync(e.file)) { entries.delete(k); bytes -= e.size; return; }
     return e;
   }
-  async function download(k, url) {
+  async function download(k, url, controller) {
     if (!url) throw Error('no media');
     const temp = path.join(dir,k+'.part');
-    const controller = new AbortController();
-    const timer = setTimeout(()=>controller.abort(), 120000);
     try {
       const headers = { 'User-Agent':'Mozilla/5.0', 'Accept-Encoding':'identity' };
       if (url.includes('126.net')) headers.Referer = 'https://music.163.com/';
-      const r = await fetch(url,{headers,signal:controller.signal});
+      const r = await mediaFetch(url,{headers,signal:controller.signal});
       const mime = (r.headers.get('content-type') || '').split(';')[0].toLowerCase();
       const length = Number(r.headers.get('content-length'));
       if (r.status !== 200 || !r.body || r.headers.has('content-range') || length > limit ||
@@ -70,16 +69,17 @@ module.exports = function createCache(dir, quality, resolve, getQueue, upcoming=
       entries.set(k,{file,size,mime:types[ext],at:Date.now(),readers:0}); bytes += size;
       failed.delete(k); evict();
     } finally {
-      clearTimeout(timer); controller.abort(); fs.rmSync(temp,{force:true});
+      controller.abort(); fs.rmSync(temp,{force:true});
     }
   }
   function start(t) {
     const k = key(t);
     if (jobs.has(k)) return jobs.get(k);
+    const controller = new AbortController();
     const url = Promise.resolve().then(()=>resolve(t));
-    const done = url.then(u=>download(k,u)).catch(()=>{ failed.set(k,Date.now()+30000); })
+    const done = url.then(u=>download(k,u,controller)).catch(()=>{ failed.set(k,Date.now()+30000); })
       .finally(()=>{ jobs.delete(k); setImmediate(warm); });
-    const job = {url,done}; jobs.set(k,job); return job;
+    const job = {url,done,controller}; jobs.set(k,job); return job;
   }
   let stopped=false;
   function pendingTracks(){
@@ -128,5 +128,10 @@ module.exports = function createCache(dir, quality, resolve, getQueue, upcoming=
     try { await pipeline(fs.createReadStream(e.file,{start,end}),res); }
     finally { e.readers--; evict(); }
   }
-  return {serve,warm,close(){stopped=true;clearInterval(timer);},has:t=>!!lookup(key(t)),status:()=>({limit,bytes,files:entries.size,ahead,tracks:getQueue().slice(0,ahead+1).map(t=>({uid:t.uid,ready:t.source==='local'||!!lookup(key(t)),loading:jobs.has(key(t))}))})};
+  function close() {
+    stopped = true;
+    clearInterval(timer);
+    for (const job of jobs.values()) job.controller.abort();
+  }
+  return {serve,warm,close,has:t=>!!lookup(key(t)),status:()=>({limit,bytes,files:entries.size,ahead,tracks:getQueue().slice(0,ahead+1).map(t=>({uid:t.uid,ready:t.source==='local'||!!lookup(key(t)),loading:jobs.has(key(t))}))})};
 };

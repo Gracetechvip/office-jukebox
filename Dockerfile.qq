@@ -15,7 +15,8 @@ ENV PORT=3301 \
     PLATFORM=android \
     TZ=Asia/Shanghai
 
-RUN mkdir -p /data
+RUN mkdir -p /data && chown node:node /data
+USER node
 VOLUME ["/data"]
 EXPOSE 3301
 

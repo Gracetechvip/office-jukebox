@@ -39,6 +39,16 @@ test('missing root, traversal and symlink directory do not write outside root',a
  for(const folder of ['../other','link','/missing']){settings.folder=folder;await until(api,api.enqueue(song(folder)).id,'failed');}
  assert.deepEqual(fs.readdirSync(outside),[]);fs.renameSync(root,path.join(tmp,'disabled'));await until(api,api.enqueue(song('missing')).id,'failed');assert.ok(!fs.existsSync(root));assert.equal(api.refresh().available,false);
 });
+test('active transfers report speed and ETA, and stop when host is removed',async t=>{
+ const {api}=setup(t,async(s,signal,setHost)=>{
+   setHost('music.test');return new Response(new ReadableStream({start(c){c.enqueue(wav());}}),{headers:{'content-length':'32088'}});
+ });
+ const {id}=api.enqueue(song('metrics'));await until(api,id,'running');
+ for(let i=0;i<100&&!api.jobs()[0].bytes;i++)await delay(10);
+ const j=api.jobs()[0];assert.ok(j.speedBps>0);assert.ok(j.etaSec>=1);
+ api.restrictHosts(['music.test']);assert.equal(api.jobs()[0].status,'running');
+ api.restrictHosts([]);const stopped=await until(api,id,'cancelled');assert.equal(stopped.speedBps,0);assert.equal(stopped.etaSec,null);
+});
 test('pause, cancel, priority and manual retry',async t=>{
  let count=0;const order=[];const {api,settings}=setup(t,async(s,signal)=>{order.push(s.id);if(!count++)await delay(5000,null,{signal});return new Response(wav())});settings.concurrency=1;
  const a=api.enqueue(song('a'));await until(api,a.id,'running');api.control(a.id,'pause');const b=api.enqueue(song('b')),c=api.enqueue(song('c'));api.control(c.id,'priority');api.control(b.id,'cancel');await until(api,c.id,'done');assert.equal(api.jobs().find(j=>j.id===a.id).status,'paused');api.control(a.id,'resume');await until(api,a.id,'done');api.control(b.id,'retry');await until(api,b.id,'done');assert.deepEqual(order,['a','c','a','b']);

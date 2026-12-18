@@ -3,6 +3,8 @@ data/
 jukebox-data/
 qq-data/
 music/
+/archive/*
+!/archive/.gitkeep
 .env
 .env.*
 !.env.example

@@ -5,7 +5,9 @@
 !archive.js
 !archive-worker.js
 !audio-cache.js
+!media-fetch.js
 !scheduler.js
+!office.js
 !auth.js
 !library.js
 !branding.js

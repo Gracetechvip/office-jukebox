@@ -9,6 +9,8 @@ process.env.DATA_DIR=path.join(base,'data');fs.mkdirSync(process.env.DATA_DIR,{r
 process.env.MUSIC_ROOT=path.join(base,'music');fs.mkdirSync(process.env.MUSIC_ROOT,{recursive:true});
 process.env.ARCHIVE_ROOT=path.join(base,'archive');fs.mkdirSync(process.env.ARCHIVE_ROOT,{recursive:true});
 process.env.ARCHIVE_HOSTS='';
+process.env.ARCHIVE_HOST_DIR='./archive';
+process.env.NETEASE_URL='http://127.0.0.1:1';
 process.env.PREFETCH_COUNT='0';
 process.env.CACHE_MAX_MB='0';
 process.env.MUSIC_SOURCES='netease';
@@ -46,6 +48,39 @@ test('archive status is public, guests can request, and storage usage is availab
   assert.equal(snapshot.status,200);
   assert.equal(snapshot.body.usage.available,true);
   assert.equal(snapshot.body.settings.quotaGB,1000);
+  assert.equal(snapshot.body.hostDir,'./archive');
+  const post=(url,body,session='')=>call('/api/'+url,{method:'POST',headers:{cookie:session,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const rules={action:'office',settings:{intervalSec:10,maxPending:2,cooldownMin:3}};
+  assert.equal((await post('admin/action',rules)).status,401);
+  const helper={account:'helper',password:'helper-pass123'};
+  assert.equal((await post('admin/users',helper,cookie)).status,200);
+  const helperCookie=(await post('auth/login',helper)).headers.get('set-cookie').split(';')[0];
+  assert.equal((await post('admin/action',rules,helperCookie)).status,403);
+  assert.equal((await post('admin/archive',{action:'checkStorage'},helperCookie)).status,403);
+  assert.equal((await post('admin/action',rules,cookie)).status,200);
+  assert.deepEqual((await call('/api/admin/state',{headers:{cookie}})).body.office,rules.settings);
+  const first=await post('queue/add',{source:'netease',id:'a'});
+  assert.equal(first.status,200);
+  const visitor=first.headers.get('set-cookie').split(';')[0];
+  assert.equal((await post('queue/add',{source:'netease',id:'b'},visitor)).status,429);
+  assert.equal((await post('queue/add',{source:'netease',id:'b'})).status,200);
+  assert.equal((await call('/api/queue')).body.queue.length,2);
+  const postArchive=(body,session=cookie)=>call('/api/admin/archive',{
+    method:'POST',headers:{cookie:session,'Content-Type':'application/json'},body:JSON.stringify(body)
+  });
+  const patch={action:'settings',settings:{quotaGB:45,auto:true,onPlaylist:false,seconds:60,plays:0}};
+  assert.equal((await postArchive({action:'checkStorage'})).status,200);
+  assert.equal((await postArchive({action:'settings',settings:{hosts:'cdn.example.test'}})).status,200);
+  assert.deepEqual((await call('/api/admin/archive',{headers:{cookie}})).body.allowedHosts,['cdn.example.test']);
+  assert.equal((await postArchive({action:'settings',settings:{hosts:null}})).status,200);
+  assert.equal((await postArchive(patch,'')).status,401);
+  assert.equal((await postArchive(patch)).status,200);
+  assert.equal((await postArchive({action:'settings',settings:{quotaGB:1001}})).status,400);
+  assert.equal((await call('/api/admin/archive',{headers:{cookie}})).body.settings.quotaGB,45);
+  const song=snapshot.body.requests[0].song;
+  assert.equal((await postArchive({action:'reject',song})).status,200);
+  assert.equal((await call('/api/archive/status')).body.items[0].status,'rejected');
+  assert.equal((await postArchive({action:'approve',song,confirmed:true})).status,400);
 
   // The same guest address gets a small per-minute allowance.
   let last=0;
